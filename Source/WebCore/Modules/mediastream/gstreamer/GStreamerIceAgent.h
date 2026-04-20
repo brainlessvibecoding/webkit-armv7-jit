@@ -24,14 +24,17 @@
 #include "ExceptionData.h"
 #include "ExceptionOr.h"
 #include "GRefPtrGStreamer.h"
+#include "GUniquePtrRice.h"
 #include "RTCIceComponent.h"
 #include "RTCIceConnectionState.h"
 #include "RTCIceProtocol.h"
-#include "RiceUtilities.h"
+#include "RiceGatherResult.h"
+#include "RiceVersioning.h"
 #include "ScriptExecutionContextIdentifier.h"
 #include "SharedMemory.h"
 
 #include <glib-object.h>
+#include <rice-proto.h>
 #include <wtf/Expected.h>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
@@ -68,10 +71,15 @@ public:
     void setIncomingDataCallback(IncomingDataCallback&& callback) { m_incomingDataCallback = WTF::move(callback); }
     void notifyIncomingData(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, WebCore::SharedMemoryHandle&& data) { m_incomingDataCallback(streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(data)); }
 
+    using AllocatedSocketCallback = WTF::Function<void(unsigned, unsigned, RTCIceProtocol, String&&, String&&, String&&)>;
+    void setAllocatedSocketCallback(AllocatedSocketCallback&& callback) { m_allocatedSocketCallback = WTF::move(callback); }
+    void allocatedSocket(unsigned streamId, unsigned componentId, RTCIceProtocol protocol, String&& from, String&& to, String&& socket) { m_allocatedSocketCallback(streamId, componentId, protocol, WTF::move(from), WTF::move(to), WTF::move(socket)); }
+
 private:
     RiceBackendClient() = default;
 
     IncomingDataCallback m_incomingDataCallback;
+    AllocatedSocketCallback m_allocatedSocketCallback;
 };
 
 using RiceBackendIdentifier = AtomicObjectIdentifier<RiceBackendClient>;
@@ -85,12 +93,16 @@ public:
     using ResolveAddressCallback = Function<void(ExceptionOr<String>&&)>;
     virtual void resolveAddress(const String&, ResolveAddressCallback&&) = 0;
 
+    virtual ExceptionOr<String> resolveAddressSync(const String&) = 0;
+
     virtual void send(unsigned, RTCIceProtocol, String&&, String&&, SharedMemory::Handle&&) = 0;
 
-    using Socket = std::pair<String, RTCIceProtocol>;
-    virtual HashMap<Socket, String> gatherSocketAddresses(ScriptExecutionContextIdentifier, unsigned) = 0;
+    virtual WebCore::RiceGatherResult gatherSocketAddresses(ScriptExecutionContextIdentifier, unsigned, unsigned, unsigned) = 0;
     virtual void finalizeStream(unsigned) = 0;
     virtual void setSocketTypeOfService(unsigned, unsigned) = 0;
+
+    virtual void allocateSocket(unsigned, unsigned, RTCIceProtocol, String&&, String&&) = 0;
+    virtual void removeSocket(unsigned, unsigned, RTCIceProtocol, String&&, String&&) = 0;
 
 protected:
     RiceBackend() = default;
@@ -105,13 +117,9 @@ WebKitGstIceAgent* webkitGstWebRTCCreateIceAgent(const String&, WebCore::ScriptE
 
 const GRefPtr<RiceAgent>& webkitGstWebRTCIceAgentGetRiceAgent(WebKitGstIceAgent*);
 
-#if RICE_CHECK_VERSION(0, 4, 0)
 Vector<GUniquePtr<RiceTurnConfig>> webkitGstWebRTCIceAgentGetTurnConfigs(WebKitGstIceAgent*);
-#else
-Vector<GRefPtr<RiceTurnConfig>> webkitGstWebRTCIceAgentGetTurnConfigs(WebKitGstIceAgent*);
-#endif
 
-HashMap<std::pair<String, WebCore::RTCIceProtocol>, String> webkitGstWebRTCIceAgentGatherSocketAddresses(WebKitGstIceAgent*, unsigned);
+WebCore::RiceGatherResult webkitGstWebRTCIceAgentGatherSocketAddresses(WebKitGstIceAgent*, unsigned);
 
 GstWebRTCICETransport *webkitGstWebRTCIceAgentCreateTransport(WebKitGstIceAgent*, GThreadSafeWeakPtr<WebKitGstIceStream>&&, WebCore::RTCIceComponent);
 
@@ -123,5 +131,7 @@ void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent*, 
 void webkitGstWebRTCIceAgentComponentStateChangedForStream(WebKitGstIceAgent*, unsigned, RiceAgentComponentStateChange&);
 void webkitGstWebRTCIceAgentNewSelectedPairForStream(WebKitGstIceAgent*, unsigned, RiceAgentSelectedPair&);
 void webkitGstWebRTCIceAgentClosed(WebKitGstIceAgent*);
+void webkitGstWebRTCIceAgentAllocateSocketForStream(WebKitGstIceAgent*, const RiceAgentSocket&);
+void webkitGstWebRTCIceAgentRemoveSocketForStream(WebKitGstIceAgent*, const RiceAgentSocket&);
 
 #endif // USE(GSTREAMER_WEBRTC) && USE(LIBRICE)
