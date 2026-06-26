@@ -52,6 +52,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 
 #include <wtf/NeverDestroyed.h>
+#include <wtf/RAMSize.h>
 #include <wtf/MemoryPressureHandler.h>
 #include <wtf/ThreadSafeWeakPtr.h>
 #include <wtf/text/StringToIntegerConversion.h>
@@ -232,6 +233,31 @@ static unsigned initializeMSAASampleCount(GrDirectContext* grContext)
     return sampleCount;
 }
 
+static constexpr size_t s_lowEndDeviceMemoryThresholdBytes = 2 * GB;
+static constexpr size_t s_highEndDeviceMemoryThresholdBytes = 4 * GB;
+
+static constexpr size_t s_lowEndDeviceGlyphCacheTextureMaximumBytes = 2 * MB;
+static constexpr size_t s_lowEndMaxResourceCacheBytes = 48 * MB;
+static constexpr size_t s_maxResourceCacheBytes = 80 * MB;
+
+static std::optional<size_t> glyphCacheTextureMaximumBytes()
+{
+    size_t memorySize = WTF::ramSize();
+    if (memorySize < s_lowEndDeviceMemoryThresholdBytes)
+        return s_lowEndDeviceGlyphCacheTextureMaximumBytes;
+    return std::nullopt;
+}
+
+static void initializeMaxResourceCacheBytes(GrDirectContext* grContext)
+{
+    size_t memorySize = WTF::ramSize();
+    if (memorySize < s_lowEndDeviceMemoryThresholdBytes)
+        grContext->setResourceCacheLimit(s_lowEndMaxResourceCacheBytes);
+    else if (memorySize < s_highEndDeviceMemoryThresholdBytes)
+        grContext->setResourceCacheLimit(s_maxResourceCacheBytes);
+    // Use GrDirectContext default (256MB) for high end devices.
+}
+
 class SkiaGLContext : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<SkiaGLContext> {
 public:
     static Ref<SkiaGLContext> create(PlatformDisplay& display)
@@ -302,10 +328,14 @@ private:
         options.fAllowMSAAOnNewIntel = shouldAllowMSAAOnNewIntel();
         thread_local std::unique_ptr<SkExecutor> s_executor = SkExecutor::MakeFIFOThreadPool(2);
         options.fExecutor = s_executor.get();
+        if (auto bytes = glyphCacheTextureMaximumBytes())
+            options.fGlyphCacheTextureMaximumBytes = *bytes;
+
         if (auto grContext = GrDirectContexts::MakeGL(skiaGLInterface(), options)) {
             m_skiaGLContext = WTF::move(glContext);
             m_skiaGrContext = WTF::move(grContext);
             m_sampleCount = initializeMSAASampleCount(m_skiaGrContext.get());
+            initializeMaxResourceCacheBytes(m_skiaGrContext.get());
         }
     }
 
