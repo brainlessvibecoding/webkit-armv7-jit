@@ -47,51 +47,20 @@ PipeWireCaptureDeviceManager::PipeWireCaptureDeviceManager(OptionSet<CaptureDevi
     });
 }
 
-void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void()>&& callback)
+PipeWireCaptureDeviceManager::~PipeWireCaptureDeviceManager()
 {
-    if (MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled()) {
-        callback();
-        return;
-    }
-
-#if PLATFORM(WPE)
-    callback();
-    return;
-#endif
-    if (!m_pipewireDeviceProvider || !gstObjectHasProperty(GST_OBJECT_CAST(m_pipewireDeviceProvider.get()), "fd"_s)) {
-        GST_WARNING("PipeWire Device Provider is missing or too old. Please install PipeWire >= 0.3.64.");
-        callback();
-        return;
-    }
-
-    auto portal = DesktopPortalCamera::create();
-
-    GST_DEBUG("Checking with Camera portal");
-    if (!portal || !portal->isCameraPresent()) {
-        // Device monitors leave the PipeWire device provider out once registerWebKitGStreamerElements() has taken its
-        // rank away, and the cameras PipeWire takes from libcamera often have no other provider: list the cameras of
-        // the default PipeWire remote here.
-        GST_DEBUG("Portal not present or has no camera, using the default PipeWire remote");
-        addDevicesFromPipeWire(-1);
-        callback();
-        return;
-    }
-
-    GST_DEBUG("Attempting to access the camera");
-    portal->accessCamera([this, callback = WTF::move(callback)](auto fd) mutable {
-        if (!fd) {
-            GST_DEBUG("Camera access unavailable");
-            callback();
-            return;
-        }
-
-        GST_DEBUG("FD from portal: %d", *fd);
-        addDevicesFromPipeWire(*fd);
-        callback();
-    });
+    notifyDevicesComputed();
+    m_portal = nullptr;
 }
 
-void PipeWireCaptureDeviceManager::addDevicesFromPipeWire(int fd)
+void PipeWireCaptureDeviceManager::notifyDevicesComputed()
+{
+    auto callbacks = std::exchange(m_pendingDeviceCallbacks, { });
+    for (auto& callback : callbacks)
+        callback();
+}
+
+void PipeWireCaptureDeviceManager::provisionDevices(int fd)
 {
     g_object_set(m_pipewireDeviceProvider.get(), "fd", fd, nullptr);
     gst_device_provider_start(m_pipewireDeviceProvider.get());
@@ -105,6 +74,60 @@ void PipeWireCaptureDeviceManager::addDevicesFromPipeWire(int fd)
     }
 
     gst_device_provider_stop(m_pipewireDeviceProvider.get());
+}
+
+void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void()>&& callback)
+{
+    if (MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled()) {
+        callback();
+        return;
+    }
+
+    if (!m_pipewireDeviceProvider || !gstObjectHasProperty(GST_OBJECT_CAST(m_pipewireDeviceProvider.get()), "fd"_s)) {
+        GST_WARNING("PipeWire Device Provider is missing or too old. Please install PipeWire >= 0.3.64.");
+        callback();
+        return;
+    }
+
+    // Every getUserMedia() and enumerateDevices() call ends up here, and the portal raises a dialog
+    // for each request it is sent, so the remote is opened once and kept.
+    if (m_pipewireFd) {
+        provisionDevices(*m_pipewireFd);
+        callback();
+        return;
+    }
+
+    m_pendingDeviceCallbacks.append(WTF::move(callback));
+    if (m_pendingDeviceCallbacks.size() > 1) {
+        GST_DEBUG("Camera portal request already in flight");
+        return;
+    }
+
+    m_portal = DesktopPortalCamera::create();
+
+    GST_DEBUG("Checking with Camera portal");
+    if (!m_portal || !m_portal->isCameraPresent()) {
+        // Device monitors leave the PipeWire device provider out once registerWebKitGStreamerElements() has taken its
+        // rank away, and the cameras PipeWire takes from libcamera often have no other provider: list the cameras of
+        // the default PipeWire remote here.
+        GST_DEBUG("Portal not present or has no camera, using the default PipeWire remote");
+        provisionDevices(-1);
+        notifyDevicesComputed();
+        return;
+    }
+
+    GST_DEBUG("Attempting to access the camera");
+    m_portal->accessCamera([this](auto fd) mutable {
+        if (!fd)
+            GST_DEBUG("Camera access unavailable");
+        else {
+            GST_DEBUG("FD from portal: %d", *fd);
+            m_pipewireFd = *fd;
+            provisionDevices(*fd);
+        }
+
+        notifyDevicesComputed();
+    });
 }
 
 CaptureSourceOrError PipeWireCaptureDeviceManager::createCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
