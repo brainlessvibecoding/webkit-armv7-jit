@@ -21,14 +21,15 @@ void GrTransferFromRenderTask::gatherProxyIntervals(GrResourceAllocator* alloc) 
     alloc->incOps();
 }
 
-bool GrTransferFromRenderTask::onExecute(GrOpFlushState* flushState) {
+GrRenderTask::ExecutionResult GrTransferFromRenderTask::onExecute(GrOpFlushState* flushState) {
     if (!fSrcProxy->isInstantiated()) {
-        return false;
+        return ExecutionResult::RanButFailed();
     }
-    return flushState->gpu()->transferPixelsFrom(fSrcProxy->peekSurface(),
-                                                 fSrcRect,
-                                                 fSurfaceColorType,
-                                                 fDstColorType,
-                                                 fDstBuffer,
-                                                 fDstOffset);
+    bool success = flushState->gpu()->transferPixelsFrom(fSrcProxy->peekSurface(),
+                                                         fSrcRect,
+                                                         fSurfaceColorType,
+                                                         fDstColorType,
+                                                         fDstBuffer,
+                                                         fDstOffset);
+    return ExecutionResult::Ran(success);
 }
