@@ -850,19 +850,25 @@ void XMLDocumentParser::startElementNs(const xmlChar* xmlLocalName, const xmlCha
         }
     }
 
+    // Copy every span libxml2 owns into WebKit-owned storage here, before any code that can
+    // run script such as performMicrotaskCheckpoint().
+    Vector<Attribute> prefixedAttributes;
+    bool shouldUseNullCustomElementRegistry = false;
+    bool handledAttributes = handleNamespaceAttributes(prefixedAttributes, libxmlNamespaces, numNamespaces, shouldUseNullCustomElementRegistry);
+    bool success = handledAttributes ? handleElementAttributes(prefixedAttributes, libxmlAttributes, numAttributes, shouldUseNullCustomElementRegistry) : false;
+
     std::optional<ThrowOnDynamicMarkupInsertionCountIncrementer> markupInsertionCountIncrementer;
     std::optional<CustomElementReactionStack> customElementReactionStack;
 
     if (willConstructCustomElement) [[unlikely]] {
         markupInsertionCountIncrementer.emplace(*document);
         document->checkedEventLoop()->performMicrotaskCheckpoint();
+        // Draining the microtask queue may have stopped or detached this parser, in which case we
+        // must not keep building the tree.
+        if (isStopped())
+            return;
         customElementReactionStack.emplace(document->globalObject());
     }
-
-    Vector<Attribute> prefixedAttributes;
-    bool shouldUseNullCustomElementRegistry = false;
-    bool handledAttributes = handleNamespaceAttributes(prefixedAttributes, libxmlNamespaces, numNamespaces, shouldUseNullCustomElementRegistry);
-    bool success = handledAttributes ? handleElementAttributes(prefixedAttributes, libxmlAttributes, numAttributes, shouldUseNullCustomElementRegistry) : false;
 
     RefPtr registry = shouldUseNullCustomElementRegistry ? nullptr : CustomElementRegistry::registryForNodeOrTreeScope(*currentNode, currentNode->protectedTreeScope());
     auto newElement = document->createElement(qName, true, registry.get());
