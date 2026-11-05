@@ -287,6 +287,7 @@ WebCoreOpaqueRoot CSSStyleSheet::opaqueRootForGCThread()
     if (m_ownerNode)
         return root(m_ownerNode.get());
     if (auto* ownerRule = m_ownerRule.get()) {
+        Locker ruleLocker { ownerRule->opaqueRootLockForGC() };
         if (auto* parentSheet = ownerRule->parentStyleSheet())
             return parentSheet->opaqueRootForGCThread();
     }
