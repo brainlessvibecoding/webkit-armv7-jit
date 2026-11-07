@@ -74,6 +74,14 @@ private:
 
     CSSStyleSheet* styleSheet() const final { return m_styleSheet.get(); }
 
+    WebCoreOpaqueRoot opaqueRootForGCThread() const final
+    {
+        SUPPRESS_UNCOUNTED_LOCAL auto* styleSheet = m_styleSheet.get();
+        if (!styleSheet)
+            return WebCoreOpaqueRoot { nullptr };
+        return styleSheet->opaqueRootForGCThread();
+    }
+
     SingleThreadWeakPtr<CSSStyleSheet> m_styleSheet;
 };
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(StyleSheetCSSRuleList);
@@ -337,6 +345,8 @@ unsigned CSSStyleSheet::length() const
 
 CSSRule* CSSStyleSheet::item(unsigned index)
 {
+    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+
     unsigned ruleCount = length();
     if (index >= ruleCount)
         return nullptr;
