@@ -288,7 +288,7 @@ private:
     bool fMustPreserveStencil = false;
     bool fCannotMergeBackward = false;
 
-    uint32_t fLastClipStackGenID = SK_InvalidUniqueID;
+    uint64_t fLastClipStackGenID = SK_InvalidUniqueID;
     SkIRect fLastDevClipBounds;
     int fLastClipNumAnalyticElements;
 
