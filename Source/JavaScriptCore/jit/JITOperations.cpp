@@ -3142,6 +3142,8 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
             WTF::move(mustHandleValues), JITToDFGDeferredCompilationCallback::create());
         
         if (result != CompilationResult::CompilationSuccessful) {
+            if (result == CompilationResult::CompilationDeferred)
+                codeBlock->setOptimizationThresholdBasedOnCompilationResult(result);
             CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("compilation failed"));
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }

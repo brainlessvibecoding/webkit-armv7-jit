@@ -915,6 +915,10 @@ private:
     friend class FunctionExecutable;
     friend class ScriptExecutable;
 
+#if ENABLE(DFG_JIT)
+    void optimizeAfterDeferredCompilationFinishes();
+#endif
+
     template<typename Visitor> ALWAYS_INLINE void visitChildren(Visitor&);
 
     BytecodeLivenessAnalysis& livenessAnalysisSlow();
