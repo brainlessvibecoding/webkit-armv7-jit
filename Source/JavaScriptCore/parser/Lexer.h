@@ -80,6 +80,7 @@ public:
     void setLastLineNumber(int lastLineNumber) { m_lastLineNumber = lastLineNumber; }
     int lastLineNumber() const { return m_lastLineNumber; }
     bool hasLineTerminatorBeforeToken() const { return m_hasLineTerminatorBeforeToken; }
+    bool nextCharacterIsCloseParen() const { return m_current == ')'; }
     JSTokenType scanRegExp(JSToken*, char16_t patternPrefix = 0);
     enum class RawStringsBuildMode { BuildRawStrings, DontBuildRawStrings };
     JSTokenType scanTemplateString(JSToken*, RawStringsBuildMode);

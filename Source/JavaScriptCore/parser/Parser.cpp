@@ -4176,6 +4176,16 @@ template <typename TreeBuilder> TreeExpression Parser<LexerType>::parseAssignmen
         currentScope()->pushUsedVariableSet();
     }
 
+    if (wasOpenParen && m_lexer->nextCharacterIsCloseParen()) {
+        // "()" can only start an arrow function.
+        SavePointWithError errorRestorationSavePoint = swapSavePointForError(context, *savePoint);
+        if (isArrowFunctionParameters(context)) {
+            currentScope()->revertToPreviousUsedVariables(usedVariablesSize);
+            return parseArrowFunctionExpression(context, /* isAsync */ false, location);
+        }
+        restoreSavePointWithError(context, errorRestorationSavePoint);
+    }
+
     TreeExpression lhs = parseConditionalExpression(context);
 
     // Current implementation of parseAssignmentExpression causes a weird parsing loop 
