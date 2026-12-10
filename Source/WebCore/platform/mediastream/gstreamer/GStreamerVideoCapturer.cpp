@@ -27,6 +27,7 @@
 
 #include "VideoFrameGStreamer.h"
 #include <gst/app/gstappsink.h>
+#include <wtf/glib/GUniquePtr.h>
 
 GST_DEBUG_CATEGORY(webkit_video_capturer_debug);
 #define GST_CAT_DEFAULT webkit_video_capturer_debug
@@ -66,6 +67,9 @@ void GStreamerVideoCapturer::handleSample(GRefPtr<GstSample>&& sample)
         presentationTime = fromGstClockTime(GST_BUFFER_PTS(buffer));
 
     auto rotationFromMeta = webkitGstBufferGetVideoRotation(buffer);
+    // A frame without a rotation of its own takes the one the source's image-orientation tag gave.
+    if (rotationFromMeta == std::make_pair(VideoFrame::Rotation::None, false))
+        rotationFromMeta = { m_rotation.load(), m_isMirrored.load() };
     auto size = this->size();
     VideoFrameGStreamer::CreateOptions options(WTF::move(size));
     options.presentationTime = presentationTime;
@@ -95,6 +99,26 @@ void GStreamerVideoCapturer::setSinkVideoFrameCallback(SinkVideoFrameCallback&& 
     }), this);
 }
 
+static std::optional<std::pair<VideoFrame::Rotation, bool>> videoRotationFromTags(const GstTagList* tags)
+{
+    GUniqueOutPtr<char> orientation;
+    if (!gst_tag_list_get_string(tags, GST_TAG_IMAGE_ORIENTATION, &orientation.outPtr()))
+        return std::nullopt;
+
+    const char* rotation = orientation.get();
+    bool isMirrored = g_str_has_prefix(rotation, "flip-");
+    if (isMirrored)
+        rotation += strlen("flip-");
+
+    if (!g_strcmp0(rotation, "rotate-90"))
+        return { { VideoFrame::Rotation::Right, isMirrored } };
+    if (!g_strcmp0(rotation, "rotate-180"))
+        return { { VideoFrame::Rotation::UpsideDown, isMirrored } };
+    if (!g_strcmp0(rotation, "rotate-270"))
+        return { { VideoFrame::Rotation::Left, isMirrored } };
+    return { { VideoFrame::Rotation::None, isMirrored } };
+}
+
 bool GStreamerVideoCapturer::isCapturingDisplay() const
 {
     auto deviceType = this->deviceType();
@@ -111,7 +135,34 @@ void GStreamerVideoCapturer::tearDown(bool disconnectSignals)
 void GStreamerVideoCapturer::setupPipeline()
 {
     GStreamerCapturer::setupPipeline();
-    auto pad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
+
+    // Without buffer pool, pipewiresrc will copy its DMABuf memories instead of sharing them.
+    if (isCapturingDisplay() && gstElementMatchesFactoryAndHasProperty(m_src.get(), "pipewiresrc"_s, "use-bufferpool"_s))
+        g_object_set(m_src.get(), "use-bufferpool", TRUE, nullptr);
+
+    // A camera mounted at an angle (PipeWire's libcamera source) tells how its frames are to be turned in an
+    // image-orientation tag. The frames keep the orientation, so that what draws them turns them.
+    m_rotation = VideoFrame::Rotation::None;
+    m_isMirrored = false;
+    if (m_src && !isCapturingDisplay()) {
+        GRefPtr srcPad = adoptGRef(gst_element_get_static_pad(m_src.get(), "src"));
+        gst_pad_add_probe(srcPad.get(), GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, reinterpret_cast<GstPadProbeCallback>(+[](GstPad*, GstPadProbeInfo* info, GStreamerVideoCapturer* capturer) -> GstPadProbeReturn {
+            auto* event = GST_PAD_PROBE_INFO_EVENT(info);
+            if (GST_EVENT_TYPE(event) != GST_EVENT_TAG)
+                return GST_PAD_PROBE_OK;
+
+            GstTagList* tags;
+            gst_event_parse_tag(event, &tags);
+            if (auto rotation = videoRotationFromTags(tags)) {
+                GST_DEBUG_OBJECT(capturer->pipeline(), "Frames to be turned by %u degrees%s", static_cast<unsigned>(rotation->first), rotation->second ? ", mirrored" : "");
+                capturer->m_rotation = rotation->first;
+                capturer->m_isMirrored = rotation->second;
+            }
+            return GST_PAD_PROBE_OK;
+        }), this, nullptr);
+    }
+
+    GRefPtr pad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
     gst_pad_add_probe(pad.get(), GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM, reinterpret_cast<GstPadProbeCallback>(+[](GstPad*, GstPadProbeInfo* info, gpointer) -> GstPadProbeReturn {
         if (GST_QUERY_TYPE(GST_PAD_PROBE_INFO_QUERY(info)) == GST_QUERY_ALLOCATION)
             gst_query_add_allocation_meta(GST_PAD_PROBE_INFO_QUERY(info), GST_VIDEO_META_API_TYPE, nullptr);

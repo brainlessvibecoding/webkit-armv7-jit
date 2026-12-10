@@ -26,6 +26,8 @@
 
 #include "GStreamerCapturer.h"
 #include "IntSize.h"
+#include "VideoFrame.h"
+#include <atomic>
 
 namespace WebCore {
 
@@ -61,6 +63,8 @@ private:
 
     std::pair<GStreamerCapturer::SinkSignalsHolder, SinkVideoFrameCallback> m_sinkVideoFrameCallback;
     IntSize m_size;
+    std::atomic<VideoFrame::Rotation> m_rotation { VideoFrame::Rotation::None };
+    std::atomic<bool> m_isMirrored { false };
 };
 
 } // namespace WebCore
