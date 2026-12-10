@@ -47,6 +47,7 @@
 #include "Settings.h"
 #include "StorageMap.h"
 #include <limits>
+#include <wtf/RAMSize.h>
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -94,8 +95,9 @@ bool SettingsBase::platformDefaultMediaSourceEnabled()
 uint64_t SettingsBase::defaultMaximumSourceBufferSize()
 {
     // Allow SourceBuffers to store up to 304MB each, enough for approximately five minutes
-    // of 1080p video and stereo audio.
-    return 318767104;
+    // of 1080p video and stereo audio. Devices with less memory get a sixteenth of it, about
+    // 50MB with 800MB, where 304MB of buffered media is more than the system can spare.
+    return std::min<uint64_t>(318767104, ramSize() / 16);
 }
 #endif
 
