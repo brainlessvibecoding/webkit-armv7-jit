@@ -79,6 +79,7 @@ public:
     void invalidate();
     void suspend();
     void resume();
+    void releaseBackingStores();
 
     bool isActive() const;
 

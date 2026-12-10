@@ -338,9 +338,25 @@ void LayerTreeHost::sizeDidChange()
         updateRendering();
 }
 
+static void setNeedsDisplayOnLayerTree(GraphicsLayer& layer)
+{
+    if (layer.drawsContent())
+        layer.setNeedsDisplay();
+    if (auto* maskLayer = layer.maskLayer())
+        setNeedsDisplayOnLayerTree(*maskLayer);
+    if (auto* replicaLayer = layer.replicaLayer())
+        setNeedsDisplayOnLayerTree(*replicaLayer);
+    for (auto& child : layer.children())
+        setNeedsDisplayOnLayerTree(child.get());
+}
+
 void LayerTreeHost::pauseRendering()
 {
     m_isSuspended = true;
+    // A hidden page is painted again in full when it is shown, so its tiles are of no use meanwhile: release
+    // them, which gives most of the page's memory back.
+    m_sceneState->releaseBackingStores();
+    m_compositor->releaseBackingStores();
     m_compositor->suspend();
 }
 
@@ -348,6 +364,10 @@ void LayerTreeHost::resumeRendering()
 {
     m_isSuspended = false;
     m_compositor->resume();
+    if (m_rootCompositingLayer)
+        setNeedsDisplayOnLayerTree(*m_rootCompositingLayer);
+    if (m_overlayCompositingLayer)
+        setNeedsDisplayOnLayerTree(*m_overlayCompositingLayer);
     scheduleRenderingUpdate();
 }
 

@@ -123,6 +123,14 @@ void CoordinatedSceneState::invalidate()
     m_pendingLayers = { };
 }
 
+void CoordinatedSceneState::releaseBackingStores()
+{
+    ASSERT(isMainRunLoop());
+    Locker locker { m_layersLock };
+    for (Ref layer : m_layers)
+        layer->releaseBackingStores();
+}
+
 void CoordinatedSceneState::waitUntilPaintingComplete()
 {
     ASSERT(isMainRunLoop());

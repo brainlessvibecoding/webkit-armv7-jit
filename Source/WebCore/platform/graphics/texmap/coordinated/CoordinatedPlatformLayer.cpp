@@ -150,6 +150,21 @@ void CoordinatedPlatformLayer::invalidateClient()
     m_client = nullptr;
 }
 
+void CoordinatedPlatformLayer::releaseBackingStores()
+{
+    assertIsMainThread();
+    Locker locker { m_lock };
+    if (!m_backingStoreProxy)
+        return;
+
+    // The compositor drops its backing store when it applies the change, and the next commit that needs the
+    // tiles creates a new proxy.
+    m_backingStoreProxy->invalidate();
+    m_backingStoreProxy = nullptr;
+    m_pendingTilesCreation = false;
+    m_pendingChanges.add(Change::BackingStore);
+}
+
 void CoordinatedPlatformLayer::notifyCompositionRequired()
 {
     if (!m_client)

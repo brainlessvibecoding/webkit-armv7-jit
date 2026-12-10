@@ -54,6 +54,7 @@ public:
 
     bool flush();
     void invalidate();
+    void releaseBackingStores();
 
     const HashSet<Ref<WebCore::CoordinatedPlatformLayer>>& committedLayers();
     void invalidateCommittedLayers();
