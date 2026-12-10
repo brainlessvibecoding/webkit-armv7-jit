@@ -977,6 +977,9 @@ void AcceleratedSurface::backgroundColorDidChange()
 void AcceleratedSurface::releaseUnusedBuffersTimerFired()
 {
     m_swapChain.releaseUnusedBuffers();
+    // As after the texture pool's releases: the GL implementation may keep the buffers' memory until the context
+    // flushes, and a hidden page's compositor flushes no more.
+    glFlush();
 }
 
 void AcceleratedSurface::didCreateCompositingRunLoop(RunLoop& runLoop)
