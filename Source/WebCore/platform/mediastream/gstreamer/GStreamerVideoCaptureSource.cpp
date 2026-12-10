@@ -138,6 +138,21 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(const PipeWireCaptureDe
     singleton.registerCapturer(m_capturer.copyRef());
 }
 
+static VideoFacingMode facingModeOfDevice(GstDevice* device)
+{
+    // PipeWire's libcamera source says where libcamera found the camera.
+    GUniquePtr<GstStructure> properties(gst_device_get_properties(device));
+    if (!properties)
+        return VideoFacingMode::Unknown;
+
+    auto location = gstStructureGetString(properties.get(), "api.libcamera.location"_s);
+    if (location == "front"_s)
+        return VideoFacingMode::User;
+    if (location == "back"_s)
+        return VideoFacingMode::Environment;
+    return VideoFacingMode::Unknown;
+}
+
 GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&& device, MediaDeviceHashSalts&& hashSalts)
     : RealtimeVideoCaptureSource(device, WTF::move(hashSalts), { })
     , m_capturer(adoptRef(*new GStreamerVideoCapturer(WTF::move(device))))
@@ -145,6 +160,10 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
 {
     initializeVideoCaptureSourceDebugCategory();
     m_capturer->addObserver(*this);
+
+    m_deviceFacingMode = facingModeOfDevice(m_capturer->m_device->device());
+    if (m_deviceFacingMode != VideoFacingMode::Unknown)
+        setFacingMode(m_deviceFacingMode);
 
     auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
     singleton.registerCapturer(m_capturer.copyRef());
@@ -255,7 +274,7 @@ const RealtimeMediaSourceCapabilities& GStreamerVideoCaptureSource::capabilities
     capabilities.setDeviceId(hashedId());
     updateCapabilities(capabilities);
 
-    capabilities.addFacingMode(VideoFacingMode::Unknown);
+    capabilities.addFacingMode(m_deviceFacingMode);
 
     m_capabilities = WTF::move(capabilities);
 
