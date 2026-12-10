@@ -732,7 +732,17 @@ void MediaPlayerPrivateGStreamer::seekToTarget(const SeekTarget& inTarget)
         return;
     }
 
-    if (getStateResult == GST_STATE_CHANGE_ASYNC || state < GST_STATE_PAUSED || m_isEndReached) {
+    // Mark the seek as in-flight before issuing it: doSeek() may synchronously reach EOS (the Ogg
+    // seek-to-duration workaround), which calls didEnd() -> finishSeek(), and finishSeek() needs
+    // m_isSeeking set (and m_seekTarget) to complete the seek promise.
+    m_isSeeking = true;
+    m_seekTarget = target;
+
+    // Without segment seeks, a looping media that reached EOS while playing starts again with a flushing seek, which
+    // takes the EOS off the pads. Pausing the pipeline first would have the bin post EOS again on its way back to
+    // PLAYING.
+    bool canSeekFromEnd = player->isLooping() && !isSeamlessSeekingEnabled() && state == GST_STATE_PLAYING;
+    if (getStateResult == GST_STATE_CHANGE_ASYNC || state < GST_STATE_PAUSED || (m_isEndReached && !canSeekFromEnd)) {
         m_isSeekPending = true;
         if (m_isEndReached && (!player->isLooping() || !isSeamlessSeekingEnabled())) {
             GST_DEBUG_OBJECT(pipeline(), "[Seek] reset pipeline");
@@ -3967,6 +3977,14 @@ void MediaPlayerPrivateGStreamer::invalidateCachedPositionOnNextIteration() cons
     });
 }
 
+static bool isPulledFrom(GstElement* source)
+{
+    if (!source)
+        return false;
+    auto sourcePad = adoptGRef(gst_element_get_static_pad(source, "src"));
+    return sourcePad && GST_PAD_MODE(sourcePad.get()) == GST_PAD_MODE_PULL;
+}
+
 bool MediaPlayerPrivateGStreamer::isSeamlessSeekingEnabled() const
 {
     RefPtr player = m_player.get();
@@ -3983,6 +4001,12 @@ bool MediaPlayerPrivateGStreamer::isSeamlessSeekingEnabled() const
         GST_DEBUG_OBJECT(m_pipeline.get(), "Seamless seeking not supported for media muxed in Ogg container");
         return false;
     }
+
+    // Segment seeks need a demuxer that pulls its data. In push mode, as from WebKitWebSrc, the demuxer ends the
+    // segment with EOS, after which only a flushing seek starts the streams again, and the source posts a
+    // SEGMENT_DONE of its own once it has read its byte range.
+    if (!isPulledFrom(m_source.get()))
+        return false;
 
     return player->isLooping() && m_isSegmentSeekAllowed;
 }
