@@ -45,6 +45,10 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/ThreadSafeWeakHashSet.h>
 #endif
 
+namespace WTF {
+enum class Critical : bool;
+}
+
 namespace WebCore {
 
 class GLContext;
@@ -116,6 +120,7 @@ public:
     GLContext* skiaGLContext();
     GrDirectContext* skiaGrContext() const;
     unsigned msaaSampleCount() const;
+    void skiaReleaseUnusedResources(WTF::Critical);
 #endif
 
 protected:

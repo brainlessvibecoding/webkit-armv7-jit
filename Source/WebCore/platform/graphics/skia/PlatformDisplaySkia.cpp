@@ -40,10 +40,12 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 
 #if USE(LIBEPOXY)
 #include <epoxy/egl.h>
+#include <epoxy/gl.h>
 #include <skia/gpu/ganesh/gl/epoxy/GrGLMakeEpoxyEGLInterface.h>
 #else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <skia/gpu/ganesh/gl/egl/GrGLMakeEGLInterface.h>
 #endif
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -254,6 +256,28 @@ public:
         return m_sampleCount;
     }
 
+    void releaseUnusedResources(WTF::Critical critical)
+    {
+        Locker locker { m_lock };
+        if (!m_skiaGLContext)
+            return;
+
+        GLContext::ScopedGLContextCurrent scopedCurrent(*m_skiaGLContext);
+        switch (critical) {
+        case Critical::No:
+            m_skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
+            break;
+        case Critical::Yes:
+            m_skiaGrContext->freeGpuResources();
+            break;
+        }
+        // The textures are deleted, but the GL implementation may keep their memory, and that of everything the
+        // context's last commands used, until a flush finds those commands done; the page's last painting may still
+        // be on the GPU now, and an idle context flushes no more. So wait for it, then flush.
+        glFinish();
+        glFlush();
+    }
+
 private:
     explicit SkiaGLContext(PlatformDisplay& display)
     {
@@ -302,6 +326,12 @@ GrDirectContext* PlatformDisplay::skiaGrContext() const
 unsigned PlatformDisplay::msaaSampleCount() const
 {
     return s_skiaGLContext ? s_skiaGLContext->sampleCount() : 0;
+}
+
+void PlatformDisplay::skiaReleaseUnusedResources(WTF::Critical critical)
+{
+    if (s_skiaGLContext)
+        s_skiaGLContext->releaseUnusedResources(critical);
 }
 
 void PlatformDisplay::clearSkiaGLContext()
