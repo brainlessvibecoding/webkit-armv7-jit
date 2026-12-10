@@ -310,11 +310,6 @@ void GStreamerVideoCaptureSource::generatePresets()
 
         IntSize size = { width, height };
 
-        if (!gst_structure_has_field(str, "framerate")) {
-            presets.append(VideoPreset { { size, { } } });
-            continue;
-        }
-
         Vector<FrameRateRange> frameRates;
         int32_t minFrameRateNumerator, minFrameRateDenominator, maxFrameRateNumerator, maxFrameRateDenominator, framerateNumerator, framerateDenominator;
         if (gst_structure_get(str, "framerate", GST_TYPE_FRACTION_RANGE, &minFrameRateNumerator, &minFrameRateDenominator, &maxFrameRateNumerator, &maxFrameRateDenominator, nullptr)) {
@@ -329,10 +324,15 @@ void GStreamerVideoCaptureSource::generatePresets()
             gst_util_fraction_to_double(framerateNumerator, framerateDenominator, &framerate);
             if (framerate)
                 frameRates.append({ framerate, framerate });
-        } else {
+        } else if (const GValue* frameRateValues = gst_structure_get_value(str, "framerate"); frameRateValues && GST_VALUE_HOLDS_LIST(frameRateValues)) {
             for (const auto& framerate : gstStructureGetList<double>(str, "framerate"_s))
                 frameRates.append({ framerate, framerate });
         }
+
+        // Without a frame rate in the caps (PipeWire's libcamera cameras give none), the source runs at a rate of its
+        // own: a preset without frame rates gives the capabilities a maximum frame rate of 0, which leaves them unset.
+        if (frameRates.isEmpty())
+            frameRates.append({ 0, G_MAXDOUBLE });
 
         presets.append(VideoPreset { { size, WTF::move(frameRates) } });
     }
