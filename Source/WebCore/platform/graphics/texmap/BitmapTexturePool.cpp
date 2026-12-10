@@ -31,6 +31,7 @@
 #include "GLContext.h"
 #include "GLContextWrapper.h"
 #include "PlatformDisplay.h"
+#include "TextureMapperGLHeaders.h"
 #include <wtf/TZoneMallocInlines.h>
 
 #if USE(GLIB)
@@ -148,6 +149,7 @@ void BitmapTexturePool::releaseUnusedTexturesTimerFired()
         return;
 
     auto releaseTexturesIfNeeded = [&] {
+        unsigned released = 0;
         if (!m_textures.isEmpty()) {
             // Delete entries, which have been unused in releaseUnusedSecondsTolerance.
             MonotonicTime minUsedTime = MonotonicTime::now() - m_releaseUnusedSecondsTolerance;
@@ -162,15 +164,21 @@ void BitmapTexturePool::releaseUnusedTexturesTimerFired()
 
             if (matchCount)
                 exitLimitExceededModeIfNeeded();
+            released += matchCount;
         }
 
 #if USE(GBM)
         if (!m_imageTextures.isEmpty()) {
-            m_imageTextures.removeAllMatching([](const BitmapTexture& texture) {
+            released += m_imageTextures.removeAllMatching([](const BitmapTexture& texture) {
                 return texture.refCount() == 1;
             });
         }
 #endif
+
+        // Deleting a texture only gives its name back: the GL implementation may keep its memory
+        // until the context flushes, and a page that has stopped drawing flushes no more.
+        if (released)
+            glFlush();
     };
 
     if (GLContextWrapper::currentContext())
