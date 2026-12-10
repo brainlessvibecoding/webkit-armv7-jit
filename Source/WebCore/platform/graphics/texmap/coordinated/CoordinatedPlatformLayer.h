@@ -91,6 +91,7 @@ public:
 
     Client& client() const { ASSERT(m_client); return *m_client; }
     void invalidateClient();
+    void releaseBackingStores();
 
     void setOwner(GraphicsLayerCoordinated*);
     GraphicsLayerCoordinated* owner() const;

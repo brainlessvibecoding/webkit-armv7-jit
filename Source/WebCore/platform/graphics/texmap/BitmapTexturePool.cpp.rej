@@ -1,0 +1,25 @@
+--- Source/WebCore/platform/graphics/texmap/BitmapTexturePool.cpp
++++ Source/WebCore/platform/graphics/texmap/BitmapTexturePool.cpp
+@@ -175,15 +177,21 @@
+ 
+             if (matchCount)
+                 exitLimitExceededModeIfNeeded();
++            released += matchCount;
+         }
+ 
+ #if USE(GBM)
+         if (!m_imageTextures.isEmpty()) {
+-            m_imageTextures.removeAllMatching([](const BitmapTexture& texture) {
++            released += m_imageTextures.removeAllMatching([](const BitmapTexture& texture) {
+                 return texture.refCount() == 1;
+             });
+         }
+ #endif
++
++        // Deleting a texture only gives its name back: the GL implementation may keep its memory
++        // until the context flushes, and a page that has stopped drawing flushes no more.
++        if (released)
++            glFlush();
+     };
+ 
+     if (GLContextWrapper::currentContext())
