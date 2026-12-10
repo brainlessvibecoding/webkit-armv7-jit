@@ -72,7 +72,10 @@ gtk_window_resize(GtkWindow* window, int width, int height)
 static inline void
 gtk_window_get_size(GtkWindow* window, int* width, int* height)
 {
-    gtk_window_get_default_size(window, width, height);
+    *width = gtk_widget_get_width(GTK_WIDGET(window));
+    *height = gtk_widget_get_height(GTK_WIDGET(window));
+    if (!*width || !*height)
+        gtk_window_get_default_size(window, width, height);
 }
 
 static inline void
