@@ -201,11 +201,27 @@ bool GStreamerVideoCapturer::setSize(const IntSize& size)
     return true;
 }
 
+static bool capsHaveFrameRate(const GstCaps* caps)
+{
+    for (unsigned i = 0; i < gst_caps_get_size(caps); i++) {
+        if (gst_structure_has_field(gst_caps_get_structure(caps, i), "framerate"))
+            return true;
+    }
+    return false;
+}
+
 bool GStreamerVideoCapturer::setFrameRate(double frameRate)
 {
     if (isCapturingDisplay()) {
         // Pipewiresrc doesn't seem to support caps re-negotiation and framerate configuration properly.
         GST_FIXME_OBJECT(m_pipeline.get(), "Framerate override disabled on display capture source");
+        return true;
+    }
+
+    // A device whose caps give no frame rate (PipeWire's libcamera cameras give none) runs at a rate of its own:
+    // asking it for one would leave no format to negotiate.
+    if (auto deviceCaps = caps(); deviceCaps && !capsHaveFrameRate(deviceCaps.get())) {
+        GST_INFO_OBJECT(m_pipeline.get(), "The device gives no frame rate, not setting %f fps", frameRate);
         return true;
     }
 
@@ -367,15 +383,14 @@ void GStreamerVideoCapturer::reconfigure()
             if (!height.has_value())
                 return TRUE;
 
-            auto frameRate = getMaxFractionValueFromStructure(structure, "framerate"_s);
-            if (!frameRate.has_value())
-                return TRUE;
+            // A device that gives no frame rate runs at a rate of its own, which rules none of its sizes out.
+            auto frameRate = getMaxFractionValueFromStructure(structure, "framerate"_s).value_or(selector->stopCondition.frameRate);
 
             if (*width >= selector->stopCondition.width && *height >= selector->stopCondition.height
-                && *frameRate >= selector->stopCondition.frameRate) {
+                && frameRate >= selector->stopCondition.frameRate) {
                 selector->maxWidth = *width;
                 selector->maxHeight = *height;
-                selector->maxFrameRate = *frameRate;
+                selector->maxFrameRate = frameRate;
                 selector->mimeType = gstStructureGetName(structure).span();
                 if (gst_structure_has_name(structure, "video/x-raw")) {
                     if (gst_structure_has_field(structure, "format"))
@@ -386,10 +401,10 @@ void GStreamerVideoCapturer::reconfigure()
                 return FALSE;
             }
 
-            if (*width >= selector->maxWidth && *height >= selector->maxHeight && *frameRate >= selector->maxFrameRate) {
+            if (*width >= selector->maxWidth && *height >= selector->maxHeight && frameRate >= selector->maxFrameRate) {
                 selector->maxWidth = *width;
                 selector->maxHeight = *height;
-                selector->maxFrameRate = *frameRate;
+                selector->maxFrameRate = frameRate;
                 selector->mimeType = gstStructureGetName(structure).span();
                 if (gst_structure_has_name(structure, "video/x-raw")) {
                     if (gst_structure_has_field(structure, "format"))
