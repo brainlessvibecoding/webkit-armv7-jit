@@ -47,6 +47,7 @@
 #include "Settings.h"
 #include "StorageMap.h"
 #include <limits>
+#include <algorithm>
 #include <wtf/RAMSize.h>
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/StdLibExtras.h>
