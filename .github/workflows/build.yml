@@ -33,6 +33,21 @@ jobs:
           sudo mkdir -p /mnt/data/build
           sudo chown -R "$USER" /mnt/data
 
+      - name: apk.static
+        run: |
+          set -e
+          DL=rootfs/.download
+          M=https://dl-cdn.alpinelinux.org/alpine/v3.24
+          mkdir -p "$DL"
+          curl -fsSL -o "$DL/APKINDEX-x86_64.tar.gz" "$M/main/x86_64/APKINDEX.tar.gz"
+          V=$(tar -xzOf "$DL/APKINDEX-x86_64.tar.gz" APKINDEX | awk '/^P:apk-tools-static$/{f=1} f&&/^V:/{print substr($0,3); f=0}')
+          curl -fsSL -o "$DL/apk-tools-static.apk" "$M/main/x86_64/apk-tools-static-$V.apk"
+          curl -fsSL -o "$DL/alpine-minirootfs-3.24.2-x86_64.tar.gz" \
+            "$M/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz"
+          python3 .c01/apk-verify.py --keys-from "$DL/alpine-minirootfs-3.24.2-x86_64.tar.gz" --arch x86_64 \
+            --extract "$DL/apkstatic" "$DL/apk-tools-static.apk"
+          ls -l "$DL/apkstatic/sbin/apk.static"
+
       - name: Build (4 jobs)
         run: |
           set -o pipefail
