@@ -158,8 +158,12 @@ void CoordinatedPlatformLayer::releaseBackingStores()
         return;
 
     // The compositor drops its backing store when it applies the change, and the next commit that needs the
-    // tiles creates a new proxy.
-    m_backingStoreProxy->invalidate();
+    // tiles creates a new proxy. 2.52 has no invalidate() on the proxy: its animated backing store client is
+    // dropped here as purgeBackingStores() does.
+    if (m_animatedBackingStoreClient) {
+        m_animatedBackingStoreClient->invalidate();
+        m_animatedBackingStoreClient = nullptr;
+    }
     m_backingStoreProxy = nullptr;
     m_pendingTilesCreation = false;
     m_pendingChanges.add(Change::BackingStore);
