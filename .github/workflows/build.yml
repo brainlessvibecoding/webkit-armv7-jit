@@ -19,6 +19,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap rsync xz-utils qemu-user-static python3 curl
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: User namespaces
+        run: |
+          if ! bwrap --unshare-user --uid 0 --gid 0 true; then
+            sudo chmod u+s /usr/bin/bwrap
+          fi
+          bwrap --unshare-user --uid 0 --gid 0 true
 
       - name: Work directories
         run: |
