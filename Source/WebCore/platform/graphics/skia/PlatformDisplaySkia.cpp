@@ -259,17 +259,27 @@ public:
 
     void releaseUnusedResources(WTF::Critical critical)
     {
-        Locker locker { m_lock };
-        if (!m_skiaGLContext)
-            return;
+        GLContext* skiaGLContext;
+        GrDirectContext* skiaGrContext;
+        {
+            Locker locker { m_lock };
+            if (!m_skiaGLContext)
+                return;
 
-        GLContext::ScopedGLContextCurrent scopedCurrent(*m_skiaGLContext);
+            skiaGLContext = m_skiaGLContext.get();
+            skiaGrContext = m_skiaGrContext.get();
+        }
+
+        ASSERT(skiaGLContext);
+        ASSERT(skiaGrContext);
+
+        GLContext::ScopedGLContextCurrent scopedCurrent(*skiaGLContext);
         switch (critical) {
         case WTF::Critical::No:
-            m_skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
+            skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
             break;
         case WTF::Critical::Yes:
-            m_skiaGrContext->freeGpuResources();
+            skiaGrContext->freeGpuResources();
             break;
         }
         // The textures are deleted, but the GL implementation may keep their memory, and that of everything the
@@ -331,8 +341,8 @@ unsigned PlatformDisplay::msaaSampleCount() const
 
 void PlatformDisplay::skiaReleaseUnusedResources(WTF::Critical critical)
 {
-    if (s_skiaGLContext)
-        s_skiaGLContext->releaseUnusedResources(critical);
+    if (RefPtr skiaGLContext = s_skiaGLContext)
+        skiaGLContext->releaseUnusedResources(critical);
 }
 
 void PlatformDisplay::clearSkiaGLContext()
