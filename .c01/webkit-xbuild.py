@@ -117,6 +117,10 @@ def write_toolchain():
 def prepare(tree=None):
     """work-webkitgtk/src: the release with the patches of rootfs/webkitgtk/, which are kept in src/.c01-patches.
     With tree, a checked-out source tree (a branch of the fork): it is copied as it is, and no patch is applied."""
+    xb.SYSROOT_PACKAGES += " " + SYSROOT_EXTRA
+    xb.HOST_PACKAGES += " " + HOST_EXTRA
+    xb.setup_env()
+    os.makedirs(WORK, exist_ok=True)
     if tree:
         tree = os.path.abspath(tree)
         src = os.path.join(WORK, "src")
@@ -144,10 +148,6 @@ def prepare(tree=None):
         write_toolchain()
         return
 
-    xb.SYSROOT_PACKAGES += " " + SYSROOT_EXTRA
-    xb.HOST_PACKAGES += " " + HOST_EXTRA
-    xb.setup_env()
-    os.makedirs(WORK, exist_ok=True)
     src = os.path.join(WORK, "src")
     applied = os.path.join(src, ".c01-patches")
     stamp = os.path.join(WORK, "setup.txt")
