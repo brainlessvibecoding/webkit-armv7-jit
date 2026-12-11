@@ -1,0 +1,54 @@
+name: WebKitGTK 2.52.6 armv7 (JIT)
+
+on:
+  push:
+    branches: [ c01-2.52.6 ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap rsync xz-utils qemu-user-static python3 curl
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+
+      - name: Work directories
+        run: |
+          sudo mkdir -p /mnt/data/build
+          sudo chown -R "$USER" /mnt/data
+
+      - name: Build (4 jobs)
+        run: |
+          set -o pipefail
+          git rev-parse HEAD > .c01-source-rev
+          rm -rf .git
+          python3 .c01/webkit-xbuild.py --tree . --jobs 4 2>&1 | tee /mnt/data/build/c01-xbuild-ci.log
+
+      - name: Package as .apk
+        run: |
+          set -e
+          openssl genrsa -out "$PWD/c01-ci.rsa" 2048
+          openssl rsa -in "$PWD/c01-ci.rsa" -pubout -out "$PWD/c01-ci.rsa.pub"
+          mkdir -p /mnt/data/build/packages
+          python3 .c01/webkit-apk.py --stage /mnt/data/build/c01-xbuild/work-webkitgtk/stage/usr \
+            --version 2.52.6 --key "$PWD/c01-ci.rsa" --out /mnt/data/build/packages
+          ls -lh /mnt/data/build/packages
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webkit-2.52.6-armv7
+          path: |
+            /mnt/data/build/packages/*.apk
+            /mnt/data/build/c01-xbuild/work-webkitgtk/stage
+            /mnt/data/build/c01-xbuild/work-webkitgtk/build.log
+            /mnt/data/build/c01-xbuild-ci.log
+          if-no-files-found: warn
