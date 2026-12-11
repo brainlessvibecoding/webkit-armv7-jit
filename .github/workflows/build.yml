@@ -23,10 +23,10 @@ jobs:
 
       - name: User namespaces
         run: |
-          if ! bwrap --unshare-user --uid 0 --gid 0 true; then
+          if ! bwrap --unshare-user --uid 0 --gid 0 --ro-bind / / /bin/true; then
             sudo chmod u+s /usr/bin/bwrap
           fi
-          bwrap --unshare-user --uid 0 --gid 0 true
+          bwrap --unshare-user --uid 0 --gid 0 --ro-bind / / /bin/true
 
       - name: Work directories
         run: |
