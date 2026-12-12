@@ -54,7 +54,7 @@ SYSROOT_EXTRA = ("enchant2-dev flite-dev geoclue-dev gnutls-dev gst-plugins-bad-
                  "libxcomposite-dev libxml2-dev libxslt-dev libxt-dev mesa-dev openjpeg-dev pango-dev sqlite-dev "
                  "sysprof-dev woff2-dev libjxl-dev")
 # and for the host: the generators WebKit runs while it builds
-HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build"
+HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build ccache"
 # Ninja itself, not Alpine's samurai: samu crashed on a dry run of this build without its log (2026-12-04, after a
 # dry run of ninja had deleted the log as too old for it), and recompiled 50-60 units at every build. The two keep
 # logs of different versions, so a build directory stays with the one that built it.
@@ -91,7 +91,7 @@ OPTIONS = ("-DPORT=GTK -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON -DCMAKE_
            # the sandbox runs these programs on the phone; a cross build cannot look for them
            "-DBWRAP_EXECUTABLE=/usr/bin/bwrap -DDBUS_PROXY_EXECUTABLE=/usr/bin/xdg-dbus-proxy")
 # pkgconf puts the sysroot before -I and -L only (freedesktop's rules), not before paths that name files on the phone
-ENV = ("PKG_CONFIG_FDO_SYSROOT_RULES=1 PKG_CONFIG_SYSROOT_DIR=/sysroot "
+ENV = ("CCACHE_DIR=/work/ccache CCACHE_MAXSIZE=4G CCACHE_COMPRESS=true PKG_CONFIG_FDO_SYSROOT_RULES=1 PKG_CONFIG_SYSROOT_DIR=/sysroot "
        "PKG_CONFIG_LIBDIR=/sysroot/usr/lib/pkgconfig:/sysroot/usr/share/pkgconfig")
 SETUP = f"{ENV} cmake -S /work/src -B /work/build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/work/armv7.cmake {OPTIONS}"
 # the files of the phone's package that ours replace, the libraries by their sonames' links (phone_files() resolves
