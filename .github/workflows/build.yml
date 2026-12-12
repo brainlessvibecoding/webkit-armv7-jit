@@ -9,15 +9,25 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
+    env:
+      CCACHE_DIR: /mnt/data/build/ccache
+      CCACHE_MAXSIZE: 4G
+      CCACHE_COMPRESS: "true"
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
+      - uses: actions/cache/restore@v4
+        with:
+          path: /mnt/data/build/ccache
+          key: ccache-${{ github.sha }}
+          restore-keys: ccache-
+
       - name: Host packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap rsync xz-utils qemu-user-static python3 curl
+          sudo apt-get install -y bubblewrap rsync xz-utils qemu-user-static python3 curl ccache
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
@@ -64,6 +74,12 @@ jobs:
           python3 .c01/webkit-apk.py --stage /mnt/data/build/c01-xbuild/work-webkitgtk/stage/usr \
             --version 2.52.6 --key "$PWD/c01-ci.rsa" --out /mnt/data/build/packages
           ls -lh /mnt/data/build/packages
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /mnt/data/build/ccache
+          key: ccache-${{ github.sha }}
 
       - uses: actions/upload-artifact@v4
         if: always()
