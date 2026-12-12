@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>WebKitGTK 2.52.6 for Alpine armv7</title></head>
+<body>
+<h1>WebKitGTK 2.52.6 (ARMv7 JIT) for Alpine 3.25</h1>
+<p>Signed Alpine package repository for the Nokia C01 Plus and other armv7 Alpine 3.25 systems.</p>
+<pre>
+wget -O /etc/apk/keys/c01.rsa.pub https://brainlessvibecoding.github.io/webkit-armv7-jit/armv7/c01.rsa.pub
+echo https://brainlessvibecoding.github.io/webkit-armv7-jit/armv7 >> /etc/apk/repositories
+apk update
+apk add webkit2gtk-6.0=2.52.6-r0
+</pre>
+<p>The package is pinned to 2.52.6: 2.54 removed the 32-bit ARMv7 JIT. Source and release:
+<a href="https://github.com/brainlessvibecoding/webkit-armv7-jit">github.com/brainlessvibecoding/webkit-armv7-jit</a>.</p>
+<p>Repository index: <a href="armv7/APKINDEX.tar.gz">armv7/APKINDEX.tar.gz</a> (signed with c01.rsa).</p>
+</body></html>
