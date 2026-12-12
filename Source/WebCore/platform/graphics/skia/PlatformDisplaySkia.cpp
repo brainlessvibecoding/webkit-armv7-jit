@@ -264,10 +264,10 @@ public:
 
         GLContext::ScopedGLContextCurrent scopedCurrent(*m_skiaGLContext);
         switch (critical) {
-        case Critical::No:
+        case WTF::Critical::No:
             m_skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
             break;
-        case Critical::Yes:
+        case WTF::Critical::Yes:
             m_skiaGrContext->freeGpuResources();
             break;
         }
