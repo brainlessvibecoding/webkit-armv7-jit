@@ -126,7 +126,6 @@ void CoordinatedSceneState::invalidate()
 void CoordinatedSceneState::releaseBackingStores()
 {
     ASSERT(isMainRunLoop());
-    Locker locker { m_layersLock };
     for (Ref layer : m_layers)
         layer->releaseBackingStores();
 }

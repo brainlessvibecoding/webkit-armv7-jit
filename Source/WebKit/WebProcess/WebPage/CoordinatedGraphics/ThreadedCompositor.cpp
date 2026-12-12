@@ -194,7 +194,7 @@ void ThreadedCompositor::releaseBackingStores()
 {
     ASSERT(RunLoop::isMain());
     m_workQueue->dispatchSync([this] {
-        if (!m_useSkia && (!m_context || !m_context->makeContextCurrent()))
+        if (!m_context || !m_context->makeContextCurrent())
             return;
 
         // The tiles' textures are freed when the layers drop their backing stores: the texture mapper's go back to
