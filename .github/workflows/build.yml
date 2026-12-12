@@ -63,7 +63,7 @@ jobs:
           set -o pipefail
           git rev-parse HEAD > .c01-source-rev
           rm -rf .git
-          python3 .c01/webkit-xbuild.py --tree . --jobs 4 2>&1 | tee /mnt/data/build/c01-xbuild-ci.log
+          python3 .c01/webkit-xbuild.py --tree . --jobs 4 --no-install 2>&1 | tee /mnt/data/build/c01-xbuild-ci.log
 
       - name: Package as .apk
         run: |
