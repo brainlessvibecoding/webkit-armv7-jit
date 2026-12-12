@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
-      CCACHE_DIR: /mnt/data/build/ccache
+      CCACHE_DIR: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
       CCACHE_MAXSIZE: 4G
       CCACHE_COMPRESS: "true"
     steps:
@@ -20,7 +20,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         with:
-          path: /mnt/data/build/ccache
+          path: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
           key: ccache-${{ github.sha }}
           restore-keys: ccache-
 
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/cache/save@v4
         if: always()
         with:
-          path: /mnt/data/build/ccache
+          path: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
           key: ccache-${{ github.sha }}
 
       - uses: actions/upload-artifact@v4
