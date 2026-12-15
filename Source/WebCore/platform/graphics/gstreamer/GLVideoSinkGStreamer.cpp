@@ -150,6 +150,15 @@ static void webKitGLVideoSinkConstructed(GObject* object)
                 return imxVideoConvertG2D;
             return upload;
         }();
+
+    // playbin runs with native-video for this sink, so playsink does not deinterlace.
+    if (GRefPtr deinterlaceFactory = adoptGRef(gst_element_factory_find("deinterlace"))) {
+        auto* deinterlace = gst_element_factory_create(deinterlaceFactory.get(), nullptr);
+        gst_bin_add(GST_BIN_CAST(sink), deinterlace);
+        gst_element_link(deinterlace, sinkElement);
+        sinkElement = deinterlace;
+    }
+
     GRefPtr<GstPad> pad = adoptGRef(gst_element_get_static_pad(sinkElement, "sink"));
     gst_element_add_pad(GST_ELEMENT_CAST(sink), gst_ghost_pad_new("sink", pad.get()));
 }
