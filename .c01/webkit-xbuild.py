@@ -54,7 +54,7 @@ SYSROOT_EXTRA = ("enchant2-dev flite-dev geoclue-dev gnutls-dev gst-plugins-bad-
                  "libxcomposite-dev libxml2-dev libxslt-dev libxt-dev mesa-dev openjpeg-dev pango-dev sqlite-dev "
                  "sysprof-dev woff2-dev libjxl-dev")
 # and for the host: the generators WebKit runs while it builds
-HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build ccache"
+HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build ccache abuild"
 # Ninja itself, not Alpine's samurai: samu crashed on a dry run of this build without its log (2026-12-04, after a
 # dry run of ninja had deleted the log as too old for it), and recompiled 50-60 units at every build. The two keep
 # logs of different versions, so a build directory stays with the one that built it.
