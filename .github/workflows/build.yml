@@ -2,7 +2,7 @@ name: WebKitGTK 2.52.6 armv7 (JIT)
 
 on:
   push:
-    branches: [ c01-2.52.6 ]
+    branches: [ c01-2.52.6, c01-2.52-head ]
   workflow_dispatch:
 
 jobs:
