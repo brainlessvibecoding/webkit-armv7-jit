@@ -18,6 +18,12 @@ jobs:
         with:
           fetch-depth: 1
 
+      # before the cache: tar cannot make /mnt/data, and the restore fails without it
+      - name: Work directories
+        run: |
+          sudo mkdir -p /mnt/data/build
+          sudo chown -R "$USER" /mnt/data
+
       - uses: actions/cache/restore@v4
         with:
           path: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
@@ -37,11 +43,6 @@ jobs:
             sudo chmod u+s /usr/bin/bwrap
           fi
           bwrap --unshare-user --uid 0 --gid 0 --ro-bind / / /bin/true
-
-      - name: Work directories
-        run: |
-          sudo mkdir -p /mnt/data/build
-          sudo chown -R "$USER" /mnt/data
 
       - name: apk.static
         run: |
@@ -64,6 +65,10 @@ jobs:
           git rev-parse HEAD > .c01-source-rev
           rm -rf .git
           python3 .c01/webkit-xbuild.py --tree . --jobs 4 --no-install 2>&1 | tee /mnt/data/build/c01-xbuild-ci.log
+
+      - name: ccache statistics
+        if: always()
+        run: ccache -s -v || true
 
       - name: Package as .apk
         run: |
