@@ -170,6 +170,15 @@ void GStreamerVideoCapturer::setupPipeline()
     }), nullptr, nullptr);
 }
 
+static bool capsHaveFrameRate(const GstCaps* caps)
+{
+    for (unsigned i = 0; i < gst_caps_get_size(caps); i++) {
+        if (gst_structure_has_field(gst_caps_get_structure(caps, i), "framerate"))
+            return true;
+    }
+    return false;
+}
+
 GstElement* GStreamerVideoCapturer::createConverter()
 {
     if (isCapturingDisplay())
@@ -180,24 +189,34 @@ GstElement* GStreamerVideoCapturer::createConverter()
         return nullptr;
 
     auto* bin = gst_bin_new(nullptr);
-    auto* videorate = makeGStreamerElement("videorate"_s, "videorate"_s);
+    gst_bin_add(GST_BIN_CAST(bin), videoConvert.get());
+    auto* tail = videoConvert.get();
 
-    // The capture pipeline runs with a zero base time (see GStreamerCapturer::setupPipeline), so buffer
-    // timestamps are absolute clock times. videorate has to start counting at the first buffer it receives:
-    // with its default (the segment start, 0) it fills the gap between 0 and the first PTS with duplicates of
-    // the first frame -- uptime x framerate of them, pushed as fast as the CPU allows -- so the stream appears
-    // frozen on its first frame for minutes on any machine that has been up for a few hours. drop-only used
-    // to imply this; it is no longer set on GStreamer >= 1.28 (see below), but skip-to-first is still needed.
-    g_object_set(videorate, "skip-to-first", TRUE, nullptr);
+    // A device whose caps give no frame rate runs at a rate of its own, which setFrameRate() leaves alone, so there
+    // is no rate to convert to. videorate would guess one from the first two frames instead and renegotiate to it,
+    // which videoconvertscale cannot follow from caps without a frame rate: the source stops, not negotiated.
+    if (auto deviceCaps = caps(); !deviceCaps || capsHaveFrameRate(deviceCaps.get())) {
+        auto* videorate = makeGStreamerElement("videorate"_s, "videorate"_s);
 
-    // The workaround below doesn't seem necessary anymore in GStreamer 1.28 and beyond.
-    // Fixed by: https://gitlab.freedesktop.org/gstreamer/gstreamer/-/commit/6f623af4d745efaacd0c8639b99536def4a65c78
-    if (!gst_check_version(1, 28, 0)) {
-        // https://gitlab.freedesktop.org/gstreamer/gst-plugins-base/issues/97#note_56575
-        g_object_set(videorate, "drop-only", TRUE, "average-period", UINT64_C(1), nullptr);
+        // The capture pipeline runs with a zero base time (see GStreamerCapturer::setupPipeline), so buffer
+        // timestamps are absolute clock times. videorate has to start counting at the first buffer it receives:
+        // with its default (the segment start, 0) it fills the gap between 0 and the first PTS with duplicates of
+        // the first frame -- uptime x framerate of them, pushed as fast as the CPU allows -- so the stream appears
+        // frozen on its first frame for minutes on any machine that has been up for a few hours. drop-only used
+        // to imply this; it is no longer set on GStreamer >= 1.28 (see below), but skip-to-first is still needed.
+        g_object_set(videorate, "skip-to-first", TRUE, nullptr);
+
+        // The workaround below doesn't seem necessary anymore in GStreamer 1.28 and beyond.
+        // Fixed by: https://gitlab.freedesktop.org/gstreamer/gstreamer/-/commit/6f623af4d745efaacd0c8639b99536def4a65c78
+        if (!gst_check_version(1, 28, 0)) {
+            // https://gitlab.freedesktop.org/gstreamer/gst-plugins-base/issues/97#note_56575
+            g_object_set(videorate, "drop-only", TRUE, "average-period", UINT64_C(1), nullptr);
+        }
+
+        gst_bin_add(GST_BIN_CAST(bin), videorate);
+        gst_element_link(videoConvert.get(), videorate);
+        tail = videorate;
     }
-
-    gst_bin_add_many(GST_BIN_CAST(bin), videoConvert.get(), videorate, nullptr);
 
     m_videoSrcMIMETypeFilter = gst_element_factory_make("capsfilter", "mimetype-filter");
 
@@ -217,12 +236,10 @@ GstElement* GStreamerVideoCapturer::createConverter()
         gst_object_unref(GST_PAD_CAST(data));
     }), static_cast<GConnectFlags>(0));
 
-    gst_element_link(videoConvert.get(), videorate);
-
     sinkPad = adoptGRef(gst_element_get_static_pad(m_videoSrcMIMETypeFilter.get(), "sink"));
     gst_element_add_pad(bin, gst_ghost_pad_new("sink", sinkPad.get()));
 
-    auto srcPad = adoptGRef(gst_element_get_static_pad(videorate, "src"));
+    auto srcPad = adoptGRef(gst_element_get_static_pad(tail, "src"));
     gst_element_add_pad(bin, gst_ghost_pad_new("src", srcPad.get()));
 
     return bin;
@@ -258,15 +275,6 @@ bool GStreamerVideoCapturer::setSize(const IntSize& size)
 
     g_object_set(m_capsfilter.get(), "caps", m_caps.get(), nullptr);
     return true;
-}
-
-static bool capsHaveFrameRate(const GstCaps* caps)
-{
-    for (unsigned i = 0; i < gst_caps_get_size(caps); i++) {
-        if (gst_structure_has_field(gst_caps_get_structure(caps, i), "framerate"))
-            return true;
-    }
-    return false;
 }
 
 bool GStreamerVideoCapturer::setFrameRate(double frameRate)
