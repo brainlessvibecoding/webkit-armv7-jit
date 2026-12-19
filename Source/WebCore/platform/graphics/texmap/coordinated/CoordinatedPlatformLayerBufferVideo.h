@@ -52,6 +52,9 @@ private:
     std::unique_ptr<CoordinatedPlatformLayerBuffer> createBufferFromGLMemory(GstBuffer*, const GstVideoInfo*);
 #endif
 
+    // Keeps the frame's memory out of its pool, which a hardware decoder would
+    // otherwise write the next frames into while the compositor still draws it.
+    GRefPtr<GstBuffer> m_gstBuffer;
     std::optional<GstMappedFrame> m_videoFrame;
     std::optional<GstVideoDecoderPlatform> m_videoDecoderPlatform;
     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_buffer;
