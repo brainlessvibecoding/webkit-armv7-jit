@@ -333,6 +333,7 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
         if (length > originalLength) [[unlikely]]
             break;
         auto data = butterfly.contiguous().data();
+        StructureID originalStructureID = thisObject->structureID();
         bool holesKnownToBeOK = false;
 
         JSOnlyStringsAndInt32sJoiner onlyStringsJoiner(separator);
@@ -346,7 +347,8 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
                 RETURN_IF_EXCEPTION(scope, { });
                 if (!withoutSideEffect) {
                     genericCase = true;
-                    if (thisObject->butterfly() == &butterfly && originalLength == butterfly.publicLength()) [[likely]]
+                    holesKnownToBeOK = false;
+                    if (thisObject->structureID() == originalStructureID && thisObject->butterfly() == &butterfly && originalLength == butterfly.publicLength()) [[likely]]
                         continue;
                     ++i;
                     goto generalCase;
