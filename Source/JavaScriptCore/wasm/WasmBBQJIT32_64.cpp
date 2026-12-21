@@ -2152,130 +2152,132 @@ void BBQJIT::emitThrowOnNullReference(ExceptionType type, Location ref)
     );
 }
 
+// An i64 shift or rotation reads only the low word of its amount. Mask it into wasmScratchGPR first: the amount's
+// registers need not stay live then, so the emitters' scratches fit beside lhs and the result, which can otherwise
+// take all the allocatable registers between them. A constant lhs is materialized in the result's registers.
+Location BBQJIT::prepareI64ShiftOrRotate(Value& lhs, Location lhsLocation, Value& rhs, Location rhsLocation, Location resultLocation)
+{
+    if (rhs.isConst())
+        m_jit.move(TrustedImm32(static_cast<int32_t>(rhs.asI64() & 63)), wasmScratchGPR);
+    else
+        m_jit.and32(TrustedImm32(63), rhsLocation.asGPRlo(), wasmScratchGPR);
+    if (!lhs.isConst())
+        return lhsLocation;
+    emitMoveConst(lhs, resultLocation);
+    return resultLocation;
+}
+
 [[nodiscard]] PartialResult BBQJIT::addI64Shl(Value lhs, Value rhs, Value& result)
 {
-    auto emitI64Shl = [&](Location lhsLocation, Location rhsLocation, Location resultLocation) {
-        ScratchScope<2, 0> scratches(*this, lhsLocation, rhsLocation, resultLocation);
+    // The result can share registers with lhs: read all of lhs before writing the result.
+    auto emitI64Shl = [&](Location lhsLocation, Location resultLocation) {
+        ScratchScope<2, 0> scratches(*this, lhsLocation, resultLocation);
 
-        auto shiftReg = rhsLocation.asGPRlo();
-        auto resultLo = resultLocation.asGPRlo();
-        auto resultHi = resultLocation.asGPRhi();
-        auto lhsLo    = lhsLocation.asGPRlo();
-        auto lhsHi    = lhsLocation.asGPRhi();
-
-        auto shift = scratches.gpr(0);
+        auto shift = wasmScratchGPR;
+        auto lhsLo = lhsLocation.asGPRlo();
+        auto lhsHi = lhsLocation.asGPRhi();
+        auto hi = scratches.gpr(0);
         auto tmp = scratches.gpr(1);
 
-        m_jit.and32(TrustedImm32(63), shiftReg, shift);
-
-        m_jit.sub32(shift, TrustedImm32(32), tmp);
-        m_jit.lshiftUnchecked(lhsHi, shift, resultHi);
-        m_jit.lshiftUnchecked(lhsLo, tmp, tmp);
-        m_jit.or32(resultHi, tmp, resultHi);
+        m_jit.lshiftUnchecked(lhsHi, shift, hi);
 
         m_jit.sub32(TrustedImm32(32), shift, tmp);
         m_jit.urshiftUnchecked(lhsLo, tmp, tmp);
-        m_jit.or32(resultHi, tmp, resultHi);
-        m_jit.lshiftUnchecked(lhsLo, shift, resultLo);
+        m_jit.or32(tmp, hi);
+
+        m_jit.sub32(shift, TrustedImm32(32), tmp);
+        m_jit.lshiftUnchecked(lhsLo, tmp, tmp);
+        m_jit.or32(tmp, hi);
+
+        m_jit.lshiftUnchecked(lhsLo, shift, resultLocation.asGPRlo());
+        m_jit.move(hi, resultLocation.asGPRhi());
     };
 
     EMIT_BINARY(
         "I64Shl", TypeKind::I64,
         BLOCK(Value::fromI64(lhs.asI64() << (rhs.asI64() & 63))),
         BLOCK(
-            emitI64Shl(lhsLocation, rhsLocation, resultLocation);
+            emitI64Shl(prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         ),
         BLOCK(
-            ImmHelpers::immLocation(lhsLocation, rhsLocation) = Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2);
-            emitMoveConst(ImmHelpers::imm(lhs, rhs), Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2));
-            emitI64Shl(lhsLocation, rhsLocation, resultLocation);
+            emitI64Shl(prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         )
     );
 }
 
 [[nodiscard]] PartialResult BBQJIT::addI64ShrS(Value lhs, Value rhs, Value& result)
 {
-    auto emitI64ShrS = [&](Location lhsLocation, Location rhsLocation, Location resultLocation) {
-        ScratchScope<2, 0> scratches(*this, lhsLocation, rhsLocation, resultLocation);
+    // The result can share registers with lhs: read all of lhs before writing the result.
+    auto emitI64ShrS = [&](Location lhsLocation, Location resultLocation) {
+        ScratchScope<2, 0> scratches(*this, lhsLocation, resultLocation);
 
-        auto shiftReg = rhsLocation.asGPRlo();
-        auto resultLo = resultLocation.asGPRlo();
-        auto resultHi = resultLocation.asGPRhi();
-        auto lhsLo    = lhsLocation.asGPRlo();
-        auto lhsHi    = lhsLocation.asGPRhi();
-
-        auto shift = scratches.gpr(0);
+        auto shift = wasmScratchGPR;
+        auto lhsLo = lhsLocation.asGPRlo();
+        auto lhsHi = lhsLocation.asGPRhi();
+        auto lo = scratches.gpr(0);
         auto tmp = scratches.gpr(1);
 
-        m_jit.and32(TrustedImm32(63), shiftReg, shift);
-
-        m_jit.urshiftUnchecked(lhsLo, shift, resultLo);
+        m_jit.urshiftUnchecked(lhsLo, shift, lo);
 
         m_jit.sub32(TrustedImm32(32), shift, tmp);
         m_jit.lshiftUnchecked(lhsHi, tmp, tmp);
-        m_jit.or32(tmp, resultLo);
+        m_jit.or32(tmp, lo);
 
         m_jit.sub32(shift, TrustedImm32(32), tmp);
         m_jit.rshiftUnchecked(lhsHi, tmp, tmp);
-        m_jit.or32(resultLo, tmp, tmp);
-        m_jit.moveConditionally32(RelationalCondition::AboveOrEqual, shift, TrustedImm32(32), tmp, resultLo, resultLo);
+        m_jit.or32(lo, tmp, tmp);
+        m_jit.moveConditionally32(RelationalCondition::AboveOrEqual, shift, TrustedImm32(32), tmp, lo, lo);
 
-        m_jit.rshiftUnchecked(lhsHi, shift, resultHi);
+        m_jit.rshiftUnchecked(lhsHi, shift, resultLocation.asGPRhi());
+        m_jit.move(lo, resultLocation.asGPRlo());
     };
 
     EMIT_BINARY(
         "I64ShrS", TypeKind::I64,
         BLOCK(Value::fromI64(lhs.asI64() >> (rhs.asI64() & 63))),
         BLOCK(
-            emitI64ShrS(lhsLocation, rhsLocation, resultLocation);
+            emitI64ShrS(prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         ),
         BLOCK(
-            ImmHelpers::immLocation(lhsLocation, rhsLocation) = Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2);
-            emitMoveConst(ImmHelpers::imm(lhs, rhs), Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2));
-            emitI64ShrS(lhsLocation, rhsLocation, resultLocation);
+            emitI64ShrS(prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         )
     );
 }
 
 [[nodiscard]] PartialResult BBQJIT::addI64ShrU(Value lhs, Value rhs, Value& result)
 {
-    auto emitI64ShrU = [&](Location lhsLocation, Location rhsLocation, Location resultLocation) {
-        ScratchScope<2, 0> scratches(*this, lhsLocation, rhsLocation, resultLocation);
+    // The result can share registers with lhs: read all of lhs before writing the result.
+    auto emitI64ShrU = [&](Location lhsLocation, Location resultLocation) {
+        ScratchScope<2, 0> scratches(*this, lhsLocation, resultLocation);
 
-        auto shiftReg = rhsLocation.asGPRlo();
-        auto resultLo = resultLocation.asGPRlo();
-        auto resultHi = resultLocation.asGPRhi();
-        auto lhsLo    = lhsLocation.asGPRlo();
-        auto lhsHi    = lhsLocation.asGPRhi();
-
-        auto shift = scratches.gpr(0);
+        auto shift = wasmScratchGPR;
+        auto lhsLo = lhsLocation.asGPRlo();
+        auto lhsHi = lhsLocation.asGPRhi();
+        auto lo = scratches.gpr(0);
         auto tmp = scratches.gpr(1);
 
-        m_jit.and32(TrustedImm32(63), shiftReg, shift);
-
-        m_jit.urshiftUnchecked(lhsLo, shift, resultLo);
+        m_jit.urshiftUnchecked(lhsLo, shift, lo);
 
         m_jit.sub32(TrustedImm32(32), shift, tmp);
         m_jit.lshiftUnchecked(lhsHi, tmp, tmp);
-        m_jit.or32(tmp, resultLo);
+        m_jit.or32(tmp, lo);
 
         m_jit.sub32(shift, TrustedImm32(32), tmp);
         m_jit.urshiftUnchecked(lhsHi, tmp, tmp);
-        m_jit.or32(tmp, resultLo);
+        m_jit.or32(tmp, lo);
 
-        m_jit.urshiftUnchecked(lhsHi, shift, resultHi);
+        m_jit.urshiftUnchecked(lhsHi, shift, resultLocation.asGPRhi());
+        m_jit.move(lo, resultLocation.asGPRlo());
     };
 
     EMIT_BINARY(
         "I64ShrU", TypeKind::I64,
         BLOCK(Value::fromI64(static_cast<int64_t>(static_cast<uint64_t>(lhs.asI64()) >> (rhs.asI64() & 63)))),
         BLOCK(
-            emitI64ShrU(lhsLocation, rhsLocation, resultLocation);
+            emitI64ShrU(prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         ),
         BLOCK(
-            ImmHelpers::immLocation(lhsLocation, rhsLocation) = Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2);
-            emitMoveConst(ImmHelpers::imm(lhs, rhs), Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2));
-            emitI64ShrU(lhsLocation, rhsLocation, resultLocation);
+            emitI64ShrU(prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         )
     );
 }
@@ -2287,12 +2289,10 @@ void BBQJIT::emitThrowOnNullReference(ExceptionType type, Location ref)
         "I64Rotl", TypeKind::I64,
         BLOCK(Value::fromI64(B3::rotateLeft(lhs.asI64(), rhs.asI64()))),
         BLOCK(
-            rotI64Helper(RotI64HelperOp::Left, lhsLocation, rhsLocation, resultLocation);
+            rotI64Helper(RotI64HelperOp::Left, prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         ),
         BLOCK(
-            ImmHelpers::immLocation(lhsLocation, rhsLocation) = Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2);
-            emitMoveConst(ImmHelpers::imm(lhs, rhs), Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2));
-            rotI64Helper(RotI64HelperOp::Left, lhsLocation, rhsLocation, resultLocation);
+            rotI64Helper(RotI64HelperOp::Left, prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         )
     );
 }
@@ -2304,26 +2304,23 @@ void BBQJIT::emitThrowOnNullReference(ExceptionType type, Location ref)
         "I64Rotr", TypeKind::I64,
         BLOCK(Value::fromI64(B3::rotateRight(lhs.asI64(), rhs.asI64()))),
         BLOCK(
-            rotI64Helper(RotI64HelperOp::Right, lhsLocation, rhsLocation, resultLocation);
+            rotI64Helper(RotI64HelperOp::Right, prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         ),
         BLOCK(
-            ImmHelpers::immLocation(lhsLocation, rhsLocation) = Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2);
-            emitMoveConst(ImmHelpers::imm(lhs, rhs), Location::fromGPR2(wasmScratchGPR, wasmScratchGPR2));
-            rotI64Helper(RotI64HelperOp::Right, lhsLocation, rhsLocation, resultLocation);
+            rotI64Helper(RotI64HelperOp::Right, prepareI64ShiftOrRotate(lhs, lhsLocation, rhs, rhsLocation, resultLocation), resultLocation);
         )
     );
 }
 
-void BBQJIT::rotI64Helper(RotI64HelperOp op, Location lhsLocation, Location rhsLocation, Location resultLocation)
+void BBQJIT::rotI64Helper(RotI64HelperOp op, Location lhsLocation, Location resultLocation)
 {
-    // The result may take the registers of either operand (those of the amount when the value is a constant), and
-    // an operand's registers may hold a local: read the amount first, and write nothing but the result and scratches.
-    ScratchScope<2, 0> scratches(*this, lhsLocation, rhsLocation, resultLocation);
-    auto shift = scratches.gpr(0);
-    auto tmp = scratches.gpr(1);
+    // The amount is in wasmScratchGPR (see prepareI64ShiftOrRotate). The result can share registers with lhs, and
+    // lhs's registers can hold a local: copy lhs into the result, then write nothing but the result and scratches.
+    ScratchScope<1, 0> scratches(*this, lhsLocation, resultLocation);
+    auto shift = wasmScratchGPR;
+    auto tmp = scratches.gpr(0);
     auto resultHi = resultLocation.asGPRhi();
     auto resultLo = resultLocation.asGPRlo();
-    m_jit.and32(TrustedImm32(63), rhsLocation.asGPRlo(), shift);
     m_jit.move(lhsLocation.asGPRlo(), tmp);
     m_jit.move(lhsLocation.asGPRhi(), resultHi);
     m_jit.move(tmp, resultLo);
