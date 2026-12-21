@@ -480,9 +480,12 @@ void CoordinatedBackingStoreProxy::adjustForContentsRect(IntRect& rect) const
     if (!WTF::safeMultiply(candidateSize.width(), candidateSize.height(), pixelsCovered))
         pixelsCovered = std::numeric_limits<int>::max();
 
-    if (rect.width() < candidateSize.width())
+    // Only a layer narrower (or lower) than the cover rect gets the pixels back in the other direction. A layer that
+    // the cover rect cuts at its edge, such as a column beside the viewport of which a sliver shows, would otherwise
+    // turn that sliver into a strip of its whole height, in tiles of its whole width.
+    if (rect.width() < candidateSize.width() && rect.width() == bounds.width())
         rect.inflateY(((pixelsCovered / rect.width()) - rect.height()) / 2);
-    if (rect.height() < candidateSize.height())
+    if (rect.height() < candidateSize.height() && rect.height() == bounds.height())
         rect.inflateX(((pixelsCovered / rect.height()) - rect.width()) / 2);
 
     rect.intersect(bounds);
