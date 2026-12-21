@@ -48,6 +48,10 @@ public:
     WebCore::GLDisplay* glDisplay() const;
     bool glDisplayIsSharedWithGtk() const { return glDisplay() && !m_glDisplayOwned; }
 
+    // Whether GTK makes textures of DMA-BUFs itself (GTK 4.14), which it does through Vulkan or GL, whichever it
+    // renders with: the UI process then needs no GL of its own for the web views.
+    bool gtkImportsDMABuf() const;
+
     bool isX11() const;
     bool isWayland() const;
 

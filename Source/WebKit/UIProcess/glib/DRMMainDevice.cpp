@@ -209,6 +209,17 @@ const WebCore::DRMDevice& drmMainDevice()
             return;
         }
 
+#if PLATFORM(GTK)
+        // GTK makes the textures itself, so the UI process has no GL to ask: take the device as when EGL can't tell.
+        if (Display::singleton().gtkImportsDMABuf()) {
+            if (auto device = drmFirstDeviceWithRenderNode()) {
+                mainDevice->primaryNode = WTF::move(device->first);
+                mainDevice->renderNode = WTF::move(device->second);
+            }
+            return;
+        }
+#endif
+
         auto eglDisplay = currentEGLDisplay();
         if (eglDisplay == EGL_NO_DISPLAY)
             return;

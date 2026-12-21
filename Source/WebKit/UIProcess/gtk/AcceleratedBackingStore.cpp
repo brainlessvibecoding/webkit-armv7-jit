@@ -107,6 +107,11 @@ OptionSet<RendererBufferTransportMode> AcceleratedBackingStore::rendererBufferTr
             return;
 #endif
 
+        if (Display::singleton().gtkImportsDMABuf()) {
+            mode.add(RendererBufferTransportMode::Hardware);
+            return;
+        }
+
         if (auto* glDisplay = Display::singleton().glDisplay()) {
             const auto& eglExtensions = glDisplay->extensions();
             if (eglExtensions.KHR_image_base && eglExtensions.EXT_image_dma_buf_import)
@@ -123,6 +128,10 @@ static bool gtkCanUseHardwareAcceleration()
     std::call_once(onceFlag, [] {
         GUniqueOutPtr<GError> error;
 #if USE(GTK4)
+        if (Display::singleton().gtkImportsDMABuf()) {
+            canUseHardwareAcceleration = true;
+            return;
+        }
         canUseHardwareAcceleration = gdk_display_prepare_gl(gdk_display_get_default(), &error.outPtr());
 #else
         auto* window = gtk_window_new(GTK_WINDOW_POPUP);
@@ -170,6 +179,31 @@ Vector<RendererBufferFormat> AcceleratedBackingStore::preferredBufferFormats()
 
         WTFLogAlways("Invalid format %s set in WEBKIT_DMABUF_RENDERER_BUFFER_FORMAT, ignoring...", formatString);
     }
+
+#if GTK_CHECK_VERSION(4, 13, 4)
+    if (display.gtkImportsDMABuf()) {
+        // The web process takes the first of its own formats that GTK imports.
+        RendererBufferFormat format;
+        format.usage = RendererBufferFormat::Usage::Rendering;
+        format.drmDevice = drmMainDevice();
+        auto* gdkFormats = gdk_display_get_dmabuf_formats(gdk_display_get_default());
+        for (gsize i = 0; i < gdk_dmabuf_formats_get_n_formats(gdkFormats); ++i) {
+            guint32 fourcc;
+            guint64 modifier;
+            gdk_dmabuf_formats_get_format(gdkFormats, i, &fourcc, &modifier);
+            auto index = format.formats.findIf([fourcc](const auto& item) {
+                return item.fourcc == fourcc;
+            });
+            if (index == notFound)
+                format.formats.append({ fourcc, { modifier } });
+            else if (modifier == DRM_FORMAT_MOD_INVALID)
+                format.formats[index].modifiers.append(modifier);
+            else
+                format.formats[index].modifiers.insert(0, modifier);
+        }
+        return { WTF::move(format) };
+    }
+#endif
 
     if (!display.glDisplayIsSharedWithGtk()) {
         RendererBufferFormat format;
@@ -661,7 +695,7 @@ void AcceleratedBackingStore::didCreateDMABufBuffer(uint64_t id, const IntSize& 
         return;
 
 #if USE(GBM)
-    if (!Display::singleton().glDisplayIsSharedWithGtk()) {
+    if (!Display::singleton().gtkImportsDMABuf() && !Display::singleton().glDisplayIsSharedWithGtk()) {
         ASSERT(fds.size() == 1 && strides.size() == 1);
         if (auto buffer = BufferGBM::create(*webPage, id, m_surfaceID, size, usage, format, WTF::move(fds[0]), strides[0]))
             m_buffers.add(id, WTF::move(buffer));

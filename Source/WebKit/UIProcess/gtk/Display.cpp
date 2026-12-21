@@ -75,6 +75,23 @@ Display::~Display()
         g_signal_handlers_disconnect_by_data(m_gdkDisplay.get(), this);
 }
 
+bool Display::gtkImportsDMABuf() const
+{
+#if USE(GTK4) && GTK_CHECK_VERSION(4, 13, 4)
+    if (!m_gdkDisplay)
+        return false;
+
+    const char* useGL = getenv("WEBKIT_DMABUF_RENDERER_UI_GL");
+    if (useGL && g_strcmp0(useGL, "0"))
+        return false;
+
+    auto* formats = gdk_display_get_dmabuf_formats(m_gdkDisplay.get());
+    return formats && gdk_dmabuf_formats_get_n_formats(formats);
+#else
+    return false;
+#endif
+}
+
 GLDisplay* Display::glDisplay() const
 {
     if (m_glInitialized)
