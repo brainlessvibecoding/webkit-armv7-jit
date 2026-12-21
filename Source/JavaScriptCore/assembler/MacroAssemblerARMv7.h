@@ -3285,10 +3285,9 @@ public:
         TrustedImm32 rightHi(static_cast<int32_t>(right.m_value >> 32));
         TrustedImm32 rightLo(static_cast<int32_t>(right.m_value));
 
-        // Optimize for comparing with zero (unsigned comparisons only)
+        // Optimize for comparing with zero (unsigned comparisons only). Below zero is never true, but the caller
+        // links the jump it gets, so that case takes the general path.
         if (!rightHi.m_value && !rightLo.m_value) {
-            if (cond == Below)
-                return Jump(); // no unsigned value is < 0
             if (cond == AboveOrEqual)
                 return jump(); // all unsigned values are >= 0
 
