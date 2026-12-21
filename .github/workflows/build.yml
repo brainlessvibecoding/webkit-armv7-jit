@@ -93,6 +93,7 @@ jobs:
           path: |
             /mnt/data/build/packages/*.apk
             /mnt/data/build/c01-xbuild/work-webkitgtk/stage
+            /mnt/data/build/c01-xbuild/work-webkitgtk/symbols
             /mnt/data/build/c01-xbuild/work-webkitgtk/build.log
             /mnt/data/build/c01-xbuild-ci.log
           if-no-files-found: warn

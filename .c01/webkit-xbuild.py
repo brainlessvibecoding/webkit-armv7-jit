@@ -191,7 +191,8 @@ def build(jobs):
         xb.in_env(f"{SETUP} > /work/setup.log 2>&1")
     print(f"building with {jobs} jobs (log {WORK}/build.log)", flush=True)
     xb.in_env(f"{ENV} {NINJA} -C /work/build -j{jobs} > /work/build.log 2>&1")
-    xb.in_env("rm -rf /work/stage && DESTDIR=/work/stage cmake --install /work/build > /work/install.log 2>&1")
+    xb.in_env("rm -rf /work/stage /work/symbols && mkdir /work/symbols && "
+              "DESTDIR=/work/stage cmake --install /work/build > /work/install.log 2>&1")
     stage = os.path.join(WORK, "stage", "usr")
     for rel in PHONE:
         path = os.path.join(stage, rel)
@@ -199,7 +200,13 @@ def build(jobs):
             sys.exit(f"the build made no {rel}")
         real = os.path.realpath(path)
         inside = f"/work/stage/usr/{os.path.relpath(real, stage)}"
+        # its symbols by address, demangled, kept before the strip so that a profile taken on the phone can be
+        # named: symbols/<file>-<first 8 of the stripped file's md5>.nm.gz
+        xb.in_env(f"llvm-nm -n -C --defined-only {inside} > /work/symbols/next.nm && gzip -f /work/symbols/next.nm")
         xb.in_env(f"llvm-strip --strip-unneeded {inside}")
+        md5 = hashlib.md5(open(real, "rb").read()).hexdigest()[:8]
+        os.replace(os.path.join(WORK, "symbols", "next.nm.gz"),
+                   os.path.join(WORK, "symbols", f"{os.path.basename(real)}-{md5}.nm.gz"))
         # no run-time search path may name the build's sysroot; the assertion messages of libstdc++'s headers
         # (their source file names) do, harmlessly
         xb.in_env(f"llvm-readelf -d {inside} | grep -E 'RPATH|RUNPATH' > /work/rpath.txt || true")
