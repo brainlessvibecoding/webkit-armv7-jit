@@ -1840,6 +1840,29 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, uint32_t t
             conditionLocation = Location::fromGPR(wasmScratchGPR);
         }
 
+#if USE(JSVALUE32_64)
+        // The result's register pair can share one register with the pair of rhs, as rhs is consumed before the
+        // result is allocated. Moving lhs into the result first would then overwrite half of rhs, so move only the
+        // operand that is selected.
+        if (rhsLocation.isGPR2() && resultLocation.isGPR2()
+            && (rhsLocation.asGPRlo() == resultLocation.asGPRlo() || rhsLocation.asGPRlo() == resultLocation.asGPRhi()
+                || rhsLocation.asGPRhi() == resultLocation.asGPRlo() || rhsLocation.asGPRhi() == resultLocation.asGPRhi())) {
+            Jump selectRHS = m_jit.branchTest32(inverted ? ResultCondition::NonZero : ResultCondition::Zero, conditionLocation.asGPR(), conditionLocation.asGPR());
+            consume(condition);
+            if (lhs.isConst())
+                emitMoveConst(lhs, resultLocation);
+            else
+                emitMove(lhs.type(), lhsLocation, resultLocation);
+            Jump done = m_jit.jump();
+            selectRHS.link(&m_jit);
+            emitMove(rhs.type(), rhsLocation, resultLocation);
+            done.link(&m_jit);
+
+            LOG_DEDENT();
+            return { };
+        }
+#endif
+
         // Kind of gross isel, but it should handle all use/def aliasing cases correctly.
         if (lhs.isConst())
             emitMoveConst(lhs, resultLocation);
