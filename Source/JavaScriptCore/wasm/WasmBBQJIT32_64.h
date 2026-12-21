@@ -291,6 +291,11 @@ void BBQJIT::emitShuffleMove(Vector<Value, N, OverflowHandler>& srcVector, Vecto
 
     statusVector[index] = ShuffleStatus::BeingMoved;
     for (unsigned i = 0; i < srcVector.size(); i ++) {
+        // A register pair can share a register with its own destination, which emitMove() handles. Taking that for
+        // a cycle would move the value through the scratch registers, where another source can be pinned, like the
+        // constant operand of emitModOrDiv().
+        if (i == index)
+            continue;
         // This check should handle constants too - constants always have location None, and no
         // dst should ever be a constant. But we assume that's asserted in the caller.
         auto aliasesDst = [&] (Location loc) -> bool {
