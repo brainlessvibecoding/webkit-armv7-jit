@@ -28,8 +28,10 @@
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/MathExtras.h>
 #include <wtf/MemoryPressureHandler.h>
+#include <wtf/RAMSize.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/dtoa.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
 #if USE(SKIA)
@@ -201,9 +203,34 @@ void CoordinatedBackingStoreProxy::invalidateRegion(const Vector<IntRect, 1>& di
     }
 }
 
+// The tiles cover the visible rect grown on each side by (multiplier - 1) / 2 of its size, to have content ready when
+// it scrolls in: 2 makes four times the visible area for each layer. On a device with less than 1 GiB of RAM, whose GPU
+// takes its memory from the same RAM, that much made pages swap and be killed, so the default there is lower. The
+// environment variable WEBKIT_LAYERS_COVER_AREA_MULTIPLIER (1 to 4) sets it. Under memory pressure it is 1.
+static float defaultCoverAreaMultiplier()
+{
+    static float multiplier;
+    static std::once_flag onceFlag;
+    std::call_once(onceFlag, [] {
+        multiplier = WTF::ramSize() < 1 * GB ? 1.5f : 2.0f;
+        const char* multiplierEnv = getenv("WEBKIT_LAYERS_COVER_AREA_MULTIPLIER");
+        if (!multiplierEnv || !*multiplierEnv)
+            return;
+        auto multiplierString = String::fromLatin1(multiplierEnv);
+        size_t parsedLength = 0;
+        double value = parseDouble(multiplierString, parsedLength);
+        if (parsedLength != multiplierString.length() || !(value >= 1 && value <= 4)) {
+            WTFLogAlways("Invalid value '%s' for WEBKIT_LAYERS_COVER_AREA_MULTIPLIER, ignoring", multiplierEnv);
+            return;
+        }
+        multiplier = value;
+    });
+    return multiplier;
+}
+
 void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage& damage, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
 {
-    float coverAreaMultiplier = MemoryPressureHandler::singleton().isUnderMemoryPressure() ? 1.0f : 2.0f;
+    float coverAreaMultiplier = MemoryPressureHandler::singleton().isUnderMemoryPressure() ? 1.0f : defaultCoverAreaMultiplier();
     bool contentsScaleChanged = m_contentsScale != contentsScale;
     m_contentsScale = contentsScale;
 
