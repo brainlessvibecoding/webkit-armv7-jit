@@ -2316,37 +2316,45 @@ void BBQJIT::emitThrowOnNullReference(ExceptionType type, Location ref)
 
 void BBQJIT::rotI64Helper(RotI64HelperOp op, Location lhsLocation, Location rhsLocation, Location resultLocation)
 {
-    // NB: this only works as long as result is allocated in lhsLocation!
-    auto carry = rhsLocation.asGPRhi();
-    auto shift = rhsLocation.asGPRlo();
+    // The result may take the registers of either operand (those of the amount when the value is a constant), and
+    // an operand's registers may hold a local: read the amount first, and write nothing but the result and scratches.
     ScratchScope<2, 0> scratches(*this, lhsLocation, rhsLocation, resultLocation);
-    auto tmpHi = scratches.gpr(0);
-    auto tmpLo = scratches.gpr(1);
-    m_jit.move(lhsLocation.asGPRhi(), resultLocation.asGPRhi());
-    m_jit.move(lhsLocation.asGPRlo(), resultLocation.asGPRlo());
-    m_jit.and32(TrustedImm32(63), shift, shift);
+    auto shift = scratches.gpr(0);
+    auto tmp = scratches.gpr(1);
+    auto resultHi = resultLocation.asGPRhi();
+    auto resultLo = resultLocation.asGPRlo();
+    m_jit.and32(TrustedImm32(63), rhsLocation.asGPRlo(), shift);
+    m_jit.move(lhsLocation.asGPRlo(), tmp);
+    m_jit.move(lhsLocation.asGPRhi(), resultHi);
+    m_jit.move(tmp, resultLo);
     auto rotate = m_jit.branch32(RelationalCondition::LessThan, shift, TrustedImm32(32));
-    // swap
-    m_jit.swap(resultLocation.asGPRhi(), resultLocation.asGPRlo());
+    m_jit.swap(resultHi, resultLo);
     rotate.link(&m_jit);
     m_jit.and32(TrustedImm32(31), shift, shift);
     auto zero = m_jit.branch32(RelationalCondition::Equal, shift, TrustedImm32(0));
-    // rotate
-    m_jit.move(TrustedImm32(32), carry);
-    m_jit.sub32(carry, shift, carry);
+    // Rotate each half by the amount, then exchange between the halves the bits that crossed: the low ones for a
+    // left rotation, the high ones for a right one.
     if (op == RotI64HelperOp::Left) {
-        m_jit.urshift32(resultLocation.asGPRhi(), carry, tmpLo);
-        m_jit.urshift32(resultLocation.asGPRlo(), carry, tmpHi);
-        m_jit.lshift32(resultLocation.asGPRhi(), shift, resultLocation.asGPRhi());
-        m_jit.lshift32(resultLocation.asGPRlo(), shift, resultLocation.asGPRlo());
-    } else if (op == RotI64HelperOp::Right) {
-        m_jit.lshift32(resultLocation.asGPRhi(), carry, tmpLo);
-        m_jit.lshift32(resultLocation.asGPRlo(), carry, tmpHi);
-        m_jit.urshift32(resultLocation.asGPRhi(), shift, resultLocation.asGPRhi());
-        m_jit.urshift32(resultLocation.asGPRlo(), shift, resultLocation.asGPRlo());
+        m_jit.move(TrustedImm32(32), tmp);
+        m_jit.sub32(tmp, shift, tmp);
+        m_jit.rotateRight32(resultHi, tmp, resultHi);
+        m_jit.rotateRight32(resultLo, tmp, resultLo);
+        m_jit.move(TrustedImm32(1), tmp);
+        m_jit.lshift32(tmp, shift, tmp);
+        m_jit.sub32(TrustedImm32(1), tmp);
+    } else {
+        m_jit.rotateRight32(resultHi, shift, resultHi);
+        m_jit.rotateRight32(resultLo, shift, resultLo);
+        m_jit.move(TrustedImm32(32), tmp);
+        m_jit.sub32(tmp, shift, shift);
+        m_jit.move(TrustedImm32(1), tmp);
+        m_jit.lshift32(tmp, shift, tmp);
+        m_jit.neg32(tmp);
     }
-    m_jit.or32(tmpHi, resultLocation.asGPRhi());
-    m_jit.or32(tmpLo, resultLocation.asGPRlo());
+    m_jit.xor32(resultHi, resultLo, shift);
+    m_jit.and32(tmp, shift);
+    m_jit.xor32(shift, resultHi);
+    m_jit.xor32(shift, resultLo);
     zero.link(&m_jit);
 }
 
