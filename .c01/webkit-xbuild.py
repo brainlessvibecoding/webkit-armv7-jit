@@ -52,7 +52,7 @@ SYSROOT_EXTRA = ("enchant2-dev flite-dev geoclue-dev gnutls-dev gst-plugins-bad-
                  "gtk4.0-dev hyphen-dev icu-dev lcms2-dev libavif-dev libgcrypt-dev libjpeg-turbo-dev libmanette-dev "
                  "libpng-dev libseccomp-dev libsecret-dev libsoup3-dev libwebp-dev libwpe-dev libwpebackend-fdo-dev "
                  "libxcomposite-dev libxml2-dev libxslt-dev libxt-dev mesa-dev openjpeg-dev pango-dev sqlite-dev "
-                 "sysprof-dev woff2-dev libjxl-dev")
+                 "sysprof-dev woff2-dev libjxl-dev openssl-dev")
 # and for the host: the generators WebKit runs while it builds
 HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build ccache abuild"
 # Ninja itself, not Alpine's samurai: samu crashed on a dry run of this build without its log (2026-12-04, after a
@@ -88,6 +88,8 @@ OPTIONS = ("-DPORT=GTK -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON -DCMAKE_
            "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache "
            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON "
            "-DENABLE_WEBDRIVER=OFF "
+           # WebRTC on GStreamer's webrtcbin (ICE by libnice: Alpine has no librice); calls in web apps
+           "-DENABLE_WEB_RTC=ON -DUSE_GSTREAMER_WEBRTC=ON -DUSE_LIBRICE=OFF "
            # the sandbox runs these programs on the phone; a cross build cannot look for them
            "-DBWRAP_EXECUTABLE=/usr/bin/bwrap -DDBUS_PROXY_EXECUTABLE=/usr/bin/xdg-dbus-proxy")
 # pkgconf puts the sysroot before -I and -L only (freedesktop's rules), not before paths that name files on the phone
