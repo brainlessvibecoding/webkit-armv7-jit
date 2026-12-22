@@ -32,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -54,7 +55,7 @@ SYSROOT_EXTRA = ("enchant2-dev flite-dev geoclue-dev gnutls-dev gst-plugins-bad-
                  "libxcomposite-dev libxml2-dev libxslt-dev libxt-dev mesa-dev openjpeg-dev pango-dev sqlite-dev "
                  "sysprof-dev woff2-dev libjxl-dev openssl-dev")
 # and for the host: the generators WebKit runs while it builds
-HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build ccache abuild"
+HOST_EXTRA = "cmake ruby ruby-getoptlong perl gperf unifdef glib-dev ninja-build ccache abuild rustup cargo-c"
 # Ninja itself, not Alpine's samurai: samu crashed on a dry run of this build without its log (2026-12-04, after a
 # dry run of ninja had deleted the log as too old for it), and recompiled 50-60 units at every build. The two keep
 # logs of different versions, so a build directory stays with the one that built it.
@@ -88,8 +89,9 @@ OPTIONS = ("-DPORT=GTK -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON -DCMAKE_
            "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache "
            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON "
            "-DENABLE_WEBDRIVER=OFF "
-           # WebRTC on GStreamer's webrtcbin (ICE by libnice: Alpine has no librice); calls in web apps
-           "-DENABLE_WEB_RTC=ON -DUSE_GSTREAMER_WEBRTC=ON -DUSE_LIBRICE=OFF "
+           # WebRTC on GStreamer's webrtcbin, for calls in web apps; ICE through librice in the network process, as the
+           # web process has no network in its sandbox
+           "-DENABLE_WEB_RTC=ON -DUSE_GSTREAMER_WEBRTC=ON -DUSE_LIBRICE=ON "
            # the sandbox runs these programs on the phone; a cross build cannot look for them
            "-DBWRAP_EXECUTABLE=/usr/bin/bwrap -DDBUS_PROXY_EXECUTABLE=/usr/bin/xdg-dbus-proxy")
 # pkgconf puts the sysroot before -I and -L only (freedesktop's rules), not before paths that name files on the phone
@@ -107,6 +109,40 @@ PHONE = {
     "libexec/webkitgtk-6.0/WebKitNetworkProcess": "/usr/libexec/webkitgtk-6.0/WebKitNetworkProcess",
 }
 BACKUP = "/root/webkitgtk-6.0-alpine"
+# librice's C libraries (rice-proto in the web process, rice-io in the network process), which Alpine does not package:
+# built with cargo-c and a Rust toolchain of this release for the phone, installed into the sysroot for WebKit's build
+# and shipped in the stage beside WebKit's
+LIBRICE_VERSION = "0.4.3"
+LIBRICE_URL = f"https://github.com/ystreet/librice/archive/refs/tags/v{LIBRICE_VERSION}.tar.gz"
+# as recorded in /mnt/data/reference/README.md
+LIBRICE_SHA256 = "4671e1835f9ab0f8d87e8d9e22b6bfb06f928aeae442841ab81881dff61e3f4b"
+RUST = "1.100.1"
+LIBRICE_WORK = os.path.join(xb.X, "work-librice")
+LIBRICE_LIBS = ("librice-proto.so.0", "librice-io.so.0")
+# the C compiler and linker for Rust's armv7 musl target: the phone's Alpine through the sysroot, musl linked
+# dynamically (-crt-static below), as the toolchain file's flags
+RUST_CC = """#!/bin/sh
+exec clang --target=armv7-alpine-linux-musleabihf --sysroot=/sysroot -march=armv7ve -mtune=cortex-a55 -mfpu=neon-vfpv4 \\
+	-mfloat-abi=hard -fuse-ld=lld "$@"
+"""
+LIBRICE_BUILD = f"""
+[ -x /root/.cargo/bin/rustup ] || rustup-init -y -q --profile minimal --default-toolchain {RUST} --no-modify-path
+export PATH=/root/.cargo/bin:$PATH
+rustup toolchain install --profile minimal {RUST}
+rustup target add --toolchain {RUST} armv7-unknown-linux-musleabihf
+export RUSTUP_TOOLCHAIN={RUST}
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=/work/rust-cc
+export CC_armv7_unknown_linux_musleabihf=/work/rust-cc AR_armv7_unknown_linux_musleabihf=llvm-ar
+export RUSTFLAGS="-C target-feature=-crt-static,+neon,+thumb2 -C target-cpu=cortex-a55"
+export CARGO_HOME=/work/cargo-home CARGO_TARGET_DIR=/work/target
+cd /work/src
+rm -rf /work/stage
+cargo cinstall --locked --release -p rice-proto --no-default-features --features "capi std rustls" \\
+	--target armv7-unknown-linux-musleabihf --prefix /usr --libdir lib --destdir /work/stage
+cargo cinstall --locked --release -p rice-io --no-default-features --features capi \\
+	--target armv7-unknown-linux-musleabihf --prefix /usr --libdir lib --destdir /work/stage
+rm /work/stage/usr/lib/librice-*.a
+"""
 
 
 def write_toolchain():
@@ -185,6 +221,51 @@ def prepare(tree=None):
     write_toolchain()
 
 
+def build_librice():
+    """librice into work-librice/stage and the sysroot, once for each version, toolchain and set of commands"""
+    stamp = os.path.join(LIBRICE_WORK, "setup.txt")
+    base = f"{LIBRICE_URL} {LIBRICE_SHA256}\n{RUST_CC}\n{LIBRICE_BUILD}"
+    stage = os.path.join(LIBRICE_WORK, "stage", "usr")
+    if not (os.path.isfile(stamp) and open(stamp).read() == base and os.path.isfile(os.path.join(stage, "lib", LIBRICE_LIBS[0]))):
+        print(f"building librice {LIBRICE_VERSION}", flush=True)
+        os.makedirs(LIBRICE_WORK, exist_ok=True)
+        tarball = os.path.join(LIBRICE_WORK, os.path.basename(LIBRICE_URL))
+        if not os.path.isfile(tarball):
+            urllib.request.urlretrieve(LIBRICE_URL, tarball + ".part")
+            os.rename(tarball + ".part", tarball)
+        if hashlib.sha256(open(tarball, "rb").read()).hexdigest() != LIBRICE_SHA256:
+            sys.exit(f"{tarball}: sha256 mismatch")
+        src = os.path.join(LIBRICE_WORK, "src")
+        shutil.rmtree(src, ignore_errors=True)
+        os.makedirs(src)
+        subprocess.run(["tar", "-xzf", tarball, "-C", src, "--strip-components=1"], check=True)
+        cc = os.path.join(LIBRICE_WORK, "rust-cc")
+        open(cc, "w").write(RUST_CC)
+        os.chmod(cc, 0o755)
+        # as xb.in_env, with the PC's resolver: rustup and cargo download the toolchain and the crates
+        cmd = ["bwrap", "--bind", os.path.join(xb.X, "x86_64"), "/", "--bind", xb.SYSROOT, "/sysroot",
+               "--bind", LIBRICE_WORK, "/work", "--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf",
+               "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-user", "--uid", "0", "--gid", "0",
+               "--setenv", "HOME", "/root", "--setenv", "PATH", "/usr/lib/llvm22/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+               "/bin/sh", "-ec", f"{{ {LIBRICE_BUILD} }} > /work/build.log 2>&1"]
+        if subprocess.run(cmd).returncode:
+            sys.exit(f"librice failed: {LIBRICE_WORK}/build.log")
+        open(stamp, "w").write(base)
+    # into the sysroot, over the files and links of an earlier build
+    for top, _, names in os.walk(stage):
+        dst = os.path.join(xb.SYSROOT, "usr", os.path.relpath(top, stage))
+        os.makedirs(dst, exist_ok=True)
+        for name in names:
+            src, out = os.path.join(top, name), os.path.join(dst, name)
+            if os.path.lexists(out):
+                os.remove(out)
+            if os.path.islink(src):
+                os.symlink(os.readlink(src), out)
+            else:
+                shutil.copy2(src, out)
+    return stage
+
+
 def build(jobs):
     xb.WORK = WORK
     xb.TREE = None
@@ -196,6 +277,13 @@ def build(jobs):
     xb.in_env("rm -rf /work/stage /work/symbols && mkdir /work/symbols && "
               "DESTDIR=/work/stage cmake --install /work/build > /work/install.log 2>&1")
     stage = os.path.join(WORK, "stage", "usr")
+    # librice's libraries beside WebKit's, their sonames' links with them
+    rice = os.path.join(LIBRICE_WORK, "stage", "usr", "lib")
+    for name in LIBRICE_LIBS:
+        real = os.path.basename(os.path.realpath(os.path.join(rice, name)))
+        shutil.copy2(os.path.join(rice, real), os.path.join(stage, "lib", real))
+        os.symlink(real, os.path.join(stage, "lib", name))
+        xb.in_env(f"llvm-strip --strip-unneeded /work/stage/usr/lib/{real}")
     for rel in PHONE:
         path = os.path.join(stage, rel)
         if not os.path.exists(path):
@@ -273,6 +361,7 @@ def main():
     if not shutil.which("bwrap"):
         sys.exit("bwrap (bubblewrap) is needed")
     prepare(args.tree)
+    build_librice()
     if args.configure_only:
         xb.WORK = WORK
         xb.TREE = None
