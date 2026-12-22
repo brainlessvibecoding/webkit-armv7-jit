@@ -138,6 +138,7 @@ enum EncoderId {
     X265,
     OpenH264,
     OmxH264,
+    V4l2H264,
     VaapiH264,
     VaapiH264LP,
     VaapiH265,
@@ -261,7 +262,8 @@ static void videoEncoderGetProperty(GObject* object, guint propertyId, GValue* v
     case PROP_KEYFRAME_INTERVAL:
         if (priv->encoder) {
             auto encoder = Encoders::definition(priv->encoderId);
-            g_object_get_property(G_OBJECT(priv->encoder.get()), encoder->keyframeIntervalPropertyName.characters(), value);
+            if (!encoder->keyframeIntervalPropertyName.isNull())
+                g_object_get_property(G_OBJECT(priv->encoder.get()), encoder->keyframeIntervalPropertyName.characters(), value);
         }
         break;
     case PROP_BITRATE_MODE:
@@ -534,7 +536,10 @@ static void videoEncoderSetProperty(GObject* object, guint propertyId, const GVa
     case PROP_KEYFRAME_INTERVAL:
         if (priv->encoder) {
             auto encoder = Encoders::definition(priv->encoderId);
-            g_object_set(priv->encoder.get(), encoder->keyframeIntervalPropertyName.characters(), g_value_get_uint(value), nullptr);
+            if (!encoder->keyframeIntervalPropertyName.isNull())
+                g_object_set(priv->encoder.get(), encoder->keyframeIntervalPropertyName.characters(), g_value_get_uint(value), nullptr);
+            else
+                GST_WARNING_OBJECT(self, "Encoder %s has no keyframe interval property", encoder->name.characters());
         }
         break;
     case PROP_BITRATE_MODE:
@@ -570,6 +575,20 @@ static void setBitrateBitPerSec(GObject* encoder, ASCIILiteral propertyName, int
 {
     GST_INFO_OBJECT(encoder, "Setting bitrate to %d bits/sec", bitrate);
     g_object_set(encoder, propertyName.characters(), bitrate * KBIT_TO_BIT, nullptr);
+}
+
+// V4L2 encoders take their rate control through controls, which they apply when set while the device is open.
+// The values of V4L2_CID_MPEG_VIDEO_BITRATE_MODE (enum v4l2_mpeg_video_bitrate_mode).
+static constexpr int v4l2BitrateModeVBR = 0;
+static constexpr int v4l2BitrateModeCBR = 1;
+
+static void setV4l2EncoderControl(GObject* encoder, const char* name, int value)
+{
+    GUniqueOutPtr<GstStructure> controls;
+    g_object_get(encoder, "extra-controls", &controls.outPtr(), nullptr);
+    GUniquePtr<GstStructure> newControls(controls ? gst_structure_copy(controls.get()) : gst_structure_new_empty("controls"));
+    gst_structure_set(newControls.get(), name, G_TYPE_INT, value, nullptr);
+    g_object_set(encoder, "extra-controls", newControls.get(), nullptr);
 }
 
 static GRefPtr<GstCaps> createSrcPadTemplateCaps()
@@ -741,6 +760,29 @@ static void webkit_video_encoder_class_init(WebKitVideoEncoderClass* klass)
             g_object_set(self->priv->outputCapsFilter.get(), "caps", self->priv->encodedCaps.get(), nullptr);
         }, "bitrate"_s, setBitrateBitPerSec, "gop-size"_s, [](GstElement*, BitrateMode) {
             notImplemented();
+        }, [](GstElement*, LatencyMode) {
+            notImplemented();
+        });
+
+    Encoders::registerEncoder(V4l2H264, "v4l2h264enc"_s, "h264parse"_s, "video/x-h264"_s,
+        "video/x-h264,alignment=au,stream-format=avc"_s,
+        [](WebKitVideoEncoder* self) {
+            // Parameter sets with every IDR picture, which the encoder may emit only with its first one.
+            g_object_set(self->priv->parser.get(), "config-interval", -1, nullptr);
+            // The encoder sets its profile and level controls from the caps it negotiates.
+            g_object_set(self->priv->outputCapsFilter.get(), "caps", self->priv->encodedCaps.get(), nullptr);
+        }, { }, [](GObject* encoder, ASCIILiteral, int bitrate) {
+            GST_INFO_OBJECT(encoder, "Setting bitrate to %d Kbits/sec", bitrate);
+            setV4l2EncoderControl(encoder, "video_bitrate", bitrate * KBIT_TO_BIT);
+        }, { }, [](GstElement* encoder, BitrateMode mode) {
+            switch (mode) {
+            case CONSTANT_BITRATE_MODE:
+                setV4l2EncoderControl(G_OBJECT(encoder), "video_bitrate_mode", v4l2BitrateModeCBR);
+                break;
+            case VARIABLE_BITRATE_MODE:
+                setV4l2EncoderControl(G_OBJECT(encoder), "video_bitrate_mode", v4l2BitrateModeVBR);
+                break;
+            };
         }, [](GstElement*, LatencyMode) {
             notImplemented();
         });
