@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build WebKitGTK for GTK 4 (the WebKitGTK 6.0 API) 2.52.6 with the patches of rootfs/webkitgtk/ on the PC for the
+"""Build WebKitGTK for GTK 4 (the WebKitGTK 6.0 API) 2.52 with the patches of rootfs/webkitgtk/ on the PC for the
 phone, and install it there in place of Alpine's webkit2gtk-6.0 (2.54.2 in Alpine 3.25), whose files are kept in
 /root/webkitgtk-6.0-alpine/. The libraries go into the files of Alpine's that the sonames' links name, so the
 package's files stay as they are; the processes in /usr/libexec/webkitgtk-6.0 and the injected bundle are replaced
@@ -20,6 +20,8 @@ and gigabytes of memory a compile job: --jobs defaults to 2 (the PC has 7 GB).
   tools/webkit-xbuild.py --no-install   # build only
   tools/webkit-xbuild.py                # build and install on the phone
   tools/webkit-xbuild.py --restore      # put Alpine's files back
+  tools/webkit-xbuild.py --install-stage DIR   # install a CI build's stage (.../stage/usr): only the files
+                                       # that differ from the phone's, xz-compressed over the console
   tools/webkit-xbuild.py --extra-patch FILE   # also FILE, after rootfs/webkitgtk's (a diagnostic patch kept
                                        # elsewhere); the next build without it takes it out again
 """
@@ -48,6 +50,8 @@ TARBALL = f"/mnt/data/reference/webkit/webkitgtk-{VERSION}.tar.xz"
 SHA256 = "179a2ea3f8f6edd4be7f31fdc55afc57bd0729f1fba648c61d4181539ac116fc"
 WORK = os.path.join(xb.X, "work-webkitgtk")
 PATCHES = sorted(glob.glob(os.path.join(xb.ROOT, "rootfs", "webkitgtk", "*.patch")))
+# the upstream commit the patches apply on, when it is not the release (rootfs/webkitgtk/README.md)
+BASE = os.path.join(xb.ROOT, "rootfs", "webkitgtk", "BASE")
 # Alpine's makedepends for the target, without introspection
 SYSROOT_EXTRA = ("enchant2-dev flite-dev geoclue-dev gnutls-dev gst-plugins-bad-dev gst-plugins-base-dev gstreamer-dev "
                  "gtk4.0-dev hyphen-dev icu-dev lcms2-dev libavif-dev libgcrypt-dev libjpeg-turbo-dev libmanette-dev "
@@ -157,6 +161,10 @@ def write_toolchain():
 def prepare(tree=None):
     """work-webkitgtk/src: the release with the patches of rootfs/webkitgtk/, which are kept in src/.c01-patches.
     With tree, a checked-out source tree (a branch of the fork): it is copied as it is, and no patch is applied."""
+    # before anything is set up or a patch swapped in the release's tree
+    if not tree and os.path.isfile(BASE):
+        sys.exit(f"rootfs/webkitgtk applies on upstream commit {open(BASE).read().strip()[:10]} of webkitglib/2.52, not on "
+                 f"the {VERSION} release: build the fork's c01-2.52-head (CI), or a tree with the patches, with --tree")
     xb.SYSROOT_PACKAGES += " " + SYSROOT_EXTRA
     xb.HOST_PACKAGES += " " + HOST_EXTRA
     xb.setup_env()
@@ -318,17 +326,70 @@ def phone_files(p):
     return dict(zip(PHONE, files))
 
 
+def send(p, src, dst):
+    """src to the phone's dst, xz-compressed (a third of the bytes over the console), unpacked next to it, checked
+    against its md5 and renamed over it"""
+    md5 = hashlib.md5(open(src, "rb").read()).hexdigest()
+    packed = subprocess.run(["xz", "-T0", "-6", "-c", src], capture_output=True, check=True).stdout
+    if not p.upload_verified(packed, f"{dst}.new.xz"):
+        sys.exit("upload failed")
+    out, code = p.run(f"unxz -c {dst}.new.xz > {dst}.new; r=$?; rm -f {dst}.new.xz; [ $r = 0 ] && "
+                      f"md5sum {dst}.new", 120)
+    if code or md5 not in out:
+        p.run(f"rm -f {dst}.new", 30)
+        sys.exit(f"unpacking {dst} failed: {out}")
+    # the data on the disk before the name: renamed first, a reset before the writeback (30 s) left a library of
+    # the right size and wrong bytes (2026-12-23, a watchdog reset 2 min after an install)
+    out, code = p.run(f"chmod 755 {dst}.new && sync {dst}.new && mv {dst}.new {dst} && sync {os.path.dirname(dst)}",
+                      120)
+    if code:
+        sys.exit(f"install of {dst} failed: {out}")
+
+
+def install_extra(p, stage):
+    """librice's libraries of the stage, when it has them (no Alpine package of the phone has them): each library
+    file and its soname's link in /usr/lib"""
+    for name in LIBRICE_LIBS:
+        link = os.path.join(stage, "lib", name)
+        if not os.path.lexists(link):
+            continue
+        real = os.path.basename(os.path.realpath(link))
+        if real == name:
+            # a CI artifact's zip keeps no links: the soname is a copy of the versioned file
+            versioned = sorted(f for f in os.listdir(os.path.join(stage, "lib")) if f.startswith(name + "."))
+            if not versioned:
+                sys.exit(f"{link}: no versioned file beside it")
+            real = versioned[-1]
+        src, dst = os.path.join(stage, "lib", real), f"/usr/lib/{real}"
+        md5 = hashlib.md5(open(src, "rb").read()).hexdigest()
+        out, _ = p.run(f"md5sum {dst} 2>/dev/null", 30)
+        if md5 in out:
+            print("unchanged", dst, flush=True)
+        else:
+            print("installing", dst, flush=True)
+            send(p, src, dst)
+        out, code = p.run(f"ln -sfn {real} /usr/lib/{name}.new && mv -T /usr/lib/{name}.new /usr/lib/{name} && "
+                          f"sync /usr/lib", 30)
+        if code:
+            sys.exit(f"the link /usr/lib/{name} failed: {out}")
+
+
 def install(stage):
+    """Put the files of stage that differ from the phone's in place (send()), the extra libraries first."""
     p = Phone()
+    install_extra(p, stage)
     files = phone_files(p)
     p.keep_alpine([(dst, f"{BACKUP}/{os.path.basename(dst)}") for dst in files.values()])
+    out, code = p.run("md5sum " + " ".join(files.values()), 60)
+    have = {words[1]: words[0] for words in (line.split() for line in out.splitlines()) if len(words) == 2}
     for rel, dst in files.items():
+        src = os.path.join(stage, rel)
+        md5 = hashlib.md5(open(src, "rb").read()).hexdigest()
+        if have.get(dst) == md5:
+            print("unchanged", dst, flush=True)
+            continue
         print("installing", dst, flush=True)
-        if not p.upload_verified(open(os.path.join(stage, rel), "rb").read(), f"{dst}.new"):
-            sys.exit("upload failed")
-        out, code = p.run(f"chmod 755 {dst}.new && mv {dst}.new {dst}", 60)
-        if code:
-            sys.exit(f"install of {dst} failed: {out}")
+        send(p, src, dst)
     out, _ = p.run("md5sum " + " ".join(files.values()), 60)
     print(out.strip())
 
@@ -353,10 +414,15 @@ def main():
                     help="apply FILE after the patches of rootfs/webkitgtk (repeatable)")
     ap.add_argument("--tree", metavar="DIR",
                     help="build a checked-out source tree as it is (a branch of the fork), without a tarball or patches")
+    ap.add_argument("--install-stage", metavar="DIR",
+                    help="install a stage built elsewhere (the usr/ of a CI artifact) without building")
     args = ap.parse_args()
     PATCHES.extend(os.path.abspath(p) for p in args.extra_patch)
     if args.restore:
         restore()
+        return
+    if args.install_stage:
+        install(os.path.abspath(args.install_stage))
         return
     if not shutil.which("bwrap"):
         sys.exit("bwrap (bubblewrap) is needed")
