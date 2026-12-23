@@ -674,7 +674,7 @@ static Vector<GStreamerMediaEndpointTransceiverState> transceiverStatesFromWebRT
     return states;
 }
 
-void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage)
+void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage, DescriptionType descriptionType)
 {
     unsigned totalMedias = gst_sdp_message_medias_len(sdpMessage);
 #ifndef GST_DISABLE_GST_DEBUG
@@ -697,7 +697,18 @@ void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage)
             continue;
         }
 
-        auto msid = CStringView::unsafeFromUTF8(gst_sdp_media_get_attribute_val(media, "msid"));
+        // The msid of a remote description names the peer's track, it can't match one of our sources. Instead leave
+        // the media which the peer doesn't want to receive alone.
+        CStringView msid;
+        if (descriptionType == DescriptionType::Local)
+            msid = CStringView::unsafeFromUTF8(gst_sdp_media_get_attribute_val(media, "msid"));
+        else {
+            auto direction = getDirectionFromSDPMedia(media);
+            if (direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY || direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_INACTIVE) {
+                GST_DEBUG_OBJECT(m_pipeline.get(), "Skipping media the peer doesn't receive");
+                continue;
+            }
+        }
 
         GST_DEBUG_OBJECT(m_pipeline.get(), "Looking-up outgoing source with msid %s in %zu unlinked sources", msid.utf8(), m_unlinkedOutgoingSources.size());
         m_unlinkedOutgoingSources.removeFirstMatching([&, msid = String(msid.span())](auto& source) -> bool {
@@ -828,7 +839,7 @@ void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* 
         }
 
         // Make sure each outgoing media source is configured using the proposed codec and linked to webrtcbin.
-        linkOutgoingSources(sdpMessage.get());
+        linkOutgoingSources(sdpMessage.get(), DescriptionType::Local);
     }
 
     if (!m_unlinkedOutgoingSources.isEmpty())
@@ -960,7 +971,7 @@ void GStreamerMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
             }
         }
         // Make sure each outgoing media source is configured using the proposed codec and linked to webrtcbin.
-        linkOutgoingSources(sdpMessage.get());
+        linkOutgoingSources(sdpMessage.get(), DescriptionType::Remote);
     }
 
     setDescription(&description, DescriptionType::Remote, [protectedThis = Ref(*this), this, initialSDP = WTF::move(initialSDP), localDescriptionSdp = WTF::move(localDescriptionSdp), localDescriptionSdpType = WTF::move(localDescriptionSdpType)](const GstSDPMessage& message) {

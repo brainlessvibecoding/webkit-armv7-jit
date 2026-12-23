@@ -188,7 +188,7 @@ private:
     Seconds statsLogInterval(Seconds) const;
 #endif
 
-    void linkOutgoingSources(GstSDPMessage*);
+    void linkOutgoingSources(GstSDPMessage*, DescriptionType);
 
     String trackIdFromSDPMedia(const GstSDPMedia&);
 
