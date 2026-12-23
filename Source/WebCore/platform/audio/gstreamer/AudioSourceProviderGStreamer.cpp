@@ -45,12 +45,14 @@ GST_DEBUG_CATEGORY(webkit_audio_provider_debug);
 #define ASP_DEBUG(...) GST_DEBUG_ID(m_providerId.data(), __VA_ARGS__)
 #define ASP_TRACE(...) GST_TRACE_ID(m_providerId.data(), __VA_ARGS__)
 #define ASP_WARNING(...) GST_WARNING_ID(m_providerId.data(), __VA_ARGS__)
+#define ASP_INFO(...) GST_INFO_ID(m_providerId.data(), __VA_ARGS__)
 #define ASP_MEMDUMP(...) GST_MEMDUMP_ID(m_providerId.data(), __VA_ARGS__)
 #define ASP_TRACE(...) GST_TRACE_ID(m_providerId.data(), __VA_ARGS__)
 #else
 #define ASP_DEBUG(...) GST_DEBUG(__VA_ARGS__)
 #define ASP_TRACE(...) GST_TRACE(__VA_ARGS__)
 #define ASP_WARNING(...) GST_WARNING(__VA_ARGS__)
+#define ASP_INFO(...) GST_INFO(__VA_ARGS__)
 #define ASP_MEMDUMP(...) GST_MEMDUMP(__VA_ARGS__)
 #define ASP_TRACE(...) GST_TRACE(__VA_ARGS__)
 #endif
@@ -62,6 +64,16 @@ static void initializeAudioSourceProviderDebugCategory()
         GST_DEBUG_CATEGORY_INIT(webkit_audio_provider_debug, "webkitaudioprovider", 0, "WebKit WebAudio Provider");
     });
 }
+
+#if ENABLE(MEDIA_STREAM)
+// Audio buffered for live sources before output starts, and again after an underflow.
+static constexpr size_t livePrebufferMs = 40;
+// A live source never waits for its reader: what the reader missed would stay as latency until the end of the stream. Drop
+// down to the prebuffer level above this one.
+static constexpr size_t liveMaximumLatencyMs = 120;
+// The most kept while nothing is read, in a suspended AudioContext for instance.
+static constexpr size_t liveMaximumBufferedMs = 1000;
+#endif
 
 static void onGStreamerDeinterleavePadAddedCallback(GstElement*, GstPad* pad, AudioSourceProviderGStreamer* provider)
 {
@@ -239,6 +251,15 @@ void AudioSourceProviderGStreamer::configureAudioBin(GstElement* audioBin, GstEl
 void AudioSourceProviderGStreamer::provideInput(AudioBus& bus, size_t framesToProcess)
 {
     ASP_TRACE("Fetching buffers from adapters");
+#if ENABLE(MEDIA_STREAM)
+    if (isLive()) {
+        // The streaming threads hold the lock only to push a buffer, so the wait is short. Skipping the quantum would be a glitch.
+        Locker locker { m_adapterLock };
+        provideLiveInput(bus, framesToProcess);
+        return;
+    }
+#endif
+
     if (!m_adapterLock.tryLock())
         return;
 
@@ -246,6 +267,42 @@ void AudioSourceProviderGStreamer::provideInput(AudioBus& bus, size_t framesToPr
     for (const auto& [channelId, adapter] : m_adapters)
         copyGStreamerBuffersToAudioChannel(adapter.get(), bus, channelId - 1, framesToProcess);
 }
+
+#if ENABLE(MEDIA_STREAM)
+void AudioSourceProviderGStreamer::provideLiveInput(AudioBus& bus, size_t framesToProcess)
+{
+    unsigned numberOfChannels = bus.numberOfChannels();
+    size_t available = std::numeric_limits<size_t>::max();
+    for (unsigned channel = 0; channel < numberOfChannels; ++channel) {
+        auto it = m_adapters.find(channel + 1);
+        if (it == m_adapters.end()) {
+            bus.zero();
+            return;
+        }
+        available = std::min(available, gst_adapter_available(it->value.get()) / sizeof(float));
+    }
+
+    size_t sampleRate = m_sampleRate.load();
+    size_t prebufferFrames = std::max(framesToProcess, sampleRate * livePrebufferMs / 1000);
+    if (available < (m_isBuffering ? prebufferFrames : framesToProcess)) {
+        // Rebuild the cushion rather than alternate between data and silence.
+        m_isBuffering = true;
+        bus.zero();
+        return;
+    }
+    m_isBuffering = false;
+
+    if (available > std::max(2 * framesToProcess, sampleRate * liveMaximumLatencyMs / 1000)) {
+        size_t excess = available - prebufferFrames;
+        ASP_INFO("Dropping %zu ms of late audio", excess * 1000 / sampleRate);
+        for (auto& adapter : m_adapters.values())
+            gst_adapter_flush(adapter.get(), std::min<size_t>(gst_adapter_available(adapter.get()), excess * sizeof(float)));
+    }
+
+    for (unsigned channel = 0; channel < numberOfChannels; ++channel)
+        copyGStreamerBuffersToAudioChannel(m_adapters.find(channel + 1)->value.get(), bus, channel, framesToProcess);
+}
+#endif
 
 GstFlowReturn AudioSourceProviderGStreamer::handleSample(GstAppSink* sink, bool isPreroll)
 {
@@ -273,6 +330,18 @@ GstFlowReturn AudioSourceProviderGStreamer::handleSample(GstAppSink* sink, bool 
         });
         auto* adapter = result.iterator->value.get();
         gst_adapter_push(adapter, gst_buffer_ref(buffer));
+#if ENABLE(MEDIA_STREAM)
+        if (isLive()) {
+            if (auto* caps = gst_sample_get_caps(sample.get())) {
+                int sampleRate = 0;
+                if (gst_structure_get_int(gst_caps_get_structure(caps, 0), "rate", &sampleRate) && sampleRate > 0)
+                    m_sampleRate.store(sampleRate);
+            }
+            size_t maximumSize = m_sampleRate.load() * liveMaximumBufferedMs / 1000 * sizeof(float);
+            if (auto size = gst_adapter_available(adapter); size > maximumSize)
+                gst_adapter_flush(adapter, size - maximumSize);
+        }
+#endif
     }
 
     if (gst_app_sink_is_eos(sink))
