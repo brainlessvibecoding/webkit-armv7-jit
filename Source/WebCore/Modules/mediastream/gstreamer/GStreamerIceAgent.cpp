@@ -281,7 +281,7 @@ static void webkitGstWebRTCIceAgentAddRiceTurnServer(WebKitGstIceAgent* agent, c
     rice_turn_config_add_address_family(config.get(), RICE_ADDRESS_FAMILY_IPV4);
     rice_turn_config_add_address_family(config.get(), RICE_ADDRESS_FAMILY_IPV6);
     rice_turn_config_set_allocation_transport(config.get(), RICE_TRANSPORT_TYPE_UDP);
-    rice_turn_config_set_anonymous_username(config.get(), RICE_FEATURE_REQUIRED);
+    rice_turn_config_set_anonymous_username(config.get(), RICE_FEATURE_AUTO);
     rice_turn_config_add_supported_integrity(config.get(), RICE_INTEGRITY_ALGORITHM_SHA1);
     rice_turn_config_add_supported_integrity(config.get(), RICE_INTEGRITY_ALGORITHM_SHA256);
     if (tlsConfig)
