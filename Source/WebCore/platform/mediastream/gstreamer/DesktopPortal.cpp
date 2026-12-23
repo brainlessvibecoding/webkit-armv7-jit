@@ -180,9 +180,16 @@ void DesktopPortalCamera::accessCamera(Function<void(std::optional<int>)>&& call
             self.notifyResponse(parameters);
         }), this, nullptr);
 
-    g_dbus_proxy_call(m_proxy.get(), "AccessCamera", g_variant_new("(a{sv})", &options), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, reinterpret_cast<GAsyncReadyCallback>(+[](GDBusProxy* proxy, GAsyncResult* result, gpointer) {
-        auto finalResult = adoptGRef(g_dbus_proxy_call_finish(proxy, result, nullptr));
-    }), nullptr);
+    g_dbus_proxy_call(m_proxy.get(), "AccessCamera", g_variant_new("(a{sv})", &options), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, reinterpret_cast<GAsyncReadyCallback>(+[](GDBusProxy* proxy, GAsyncResult* result, gpointer userData) {
+        Ref portal = adoptRef(*static_cast<DesktopPortalCamera*>(userData));
+        GUniqueOutPtr<GError> error;
+        auto finalResult = adoptGRef(g_dbus_proxy_call_finish(proxy, result, &error.outPtr()));
+        // A request the portal refuses gets no Request object, so no Response signal comes for it.
+        if (error && portal->m_responseSignalId) {
+            gst_printerrln("Camera portal request failed: %s", error->message);
+            portal->notifyResponse(nullptr);
+        }
+    }), &Ref { *this }.leakRef());
 }
 
 std::optional<int> DesktopPortalCamera::openCameraPipewireRemote()
