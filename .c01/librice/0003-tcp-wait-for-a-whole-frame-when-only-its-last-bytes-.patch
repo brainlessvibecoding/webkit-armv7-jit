@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Wed, 23 Dec 2026 13:08:05 +0100
+Subject: [PATCH] tcp: wait for a whole frame when only its last bytes are
+ missing
+
+pull_data() compared the buffered length with the frame's payload length,
+without the two bytes of the length itself: with the last one or two bytes of
+a frame missing it returned an empty message and consumed nothing, and
+the caller looped on it for ever.
+
+The part for RFC 4571 frames of upstream's eeee33e15e (2026-10-22), which
+also changes the gathering code of a later version.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ rice-proto/src/tcp.rs | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/rice-proto/src/tcp.rs b/rice-proto/src/tcp.rs
+index 3f70cb3..7c41bab 100644
+--- a/rice-proto/src/tcp.rs
++++ b/rice-proto/src/tcp.rs
+@@ -52,7 +52,7 @@ impl TcpBuffer {
+         }
+ 
+         let data_length = BigEndian::read_u16(&self.buf[..2]) as usize;
+-        if self.buf.len() < data_length {
++        if self.buf.len() < data_length + 2 {
+             trace!(
+                 "not enough data, buf length {} data specifies length {}",
+                 self.buf.len(),
+@@ -108,4 +108,20 @@ mod tests {
+         tcp_buffer.push_data(&data);
+         assert_eq!(tcp_buffer.pull_data().unwrap(), &data);
+     }
++
++    #[test]
++    fn tcp_buffer_split_recv_partial_data() {
++        let _log = crate::tests::test_init_log();
++
++        // the last one or two bytes of a frame arrive with a later read
++        for missing in 1..=2 {
++            let frame = [0, 5, 0, 1, 2, 4, 3];
++            let mut tcp_buffer = TcpBuffer::default();
++            tcp_buffer.push_data(&frame[..frame.len() - missing]);
++            assert!(tcp_buffer.pull_data().is_none());
++            tcp_buffer.push_data(&frame[frame.len() - missing..]);
++            assert_eq!(tcp_buffer.pull_data().unwrap(), &frame[2..]);
++            assert!(tcp_buffer.pull_data().is_none());
++        }
++    }
+ }
+-- 
+2.43.0
+
