@@ -429,9 +429,10 @@ static gboolean webkitGstWebRTCIceAgentGetIsController(GstWebRTCICE* ice)
     return static_cast<gboolean>(rice_agent_get_controlling(backend->priv->agent.get()));
 }
 
-static void webkitGstWebRTCIceAgentSetIsController(GstWebRTCICE*, gboolean)
+static void webkitGstWebRTCIceAgentSetIsController(GstWebRTCICE* ice, gboolean isController)
 {
-    GST_FIXME("Not implemented yet.");
+    auto backend = WEBKIT_GST_WEBRTC_ICE_BACKEND(ice);
+    rice_agent_set_controlling(backend->priv->agent.get(), isController);
 }
 
 struct CandidateAddress {
@@ -743,7 +744,8 @@ static void webkitGstWebRTCIceAgentConstructed(GObject* object)
     // FIXME: We are abusing ASCIILiteral here, it would be good to have String support for the
     // RunLoop name.
     priv->runLoop = RunLoop::create(ASCIILiteral::fromLiteralUnsafe(threadNameCString.data()));
-    priv->agent = adoptGRef(rice_agent_new(true, true));
+    // webrtcbin makes the agent controlling when it sends the initial offer or when the peer is ICE-lite.
+    priv->agent = adoptGRef(rice_agent_new(false, true));
 }
 
 static void findStreamAndApply(WebKitGstIceAgent* agent, unsigned streamId, Function<void(const WebKitGstIceStream*)> callback)

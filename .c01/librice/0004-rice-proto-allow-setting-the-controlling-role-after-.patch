@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Wed, 23 Dec 2026 15:55:36 +0100
+Subject: [PATCH] rice-proto: allow setting the controlling role after creation
+
+An application learns the agent's role from the descriptions, after the
+agent exists: the offering side is controlling, unless the peer is ICE-lite.
+
+Upstream's 71b5572 has the same functions, as part of its ICE-lite support;
+there the set keeps its own old role, here it takes the new one too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ rice-proto/src/agent.rs     |  5 +++++
+ rice-proto/src/capi.rs      | 15 +++++++++++++++
+ rice-proto/src/conncheck.rs | 26 ++++++++++++++++++++++++++
+ 3 files changed, 46 insertions(+)
+
+diff --git a/rice-proto/src/agent.rs b/rice-proto/src/agent.rs
+index 7732f56..da8f65f 100644
+--- a/rice-proto/src/agent.rs
++++ b/rice-proto/src/agent.rs
+@@ -322,6 +322,11 @@ impl Agent {
+         self.checklistset.controlling()
+     }
+ 
++    /// Update the controlling state of the agent based on external factors.
++    pub fn set_controlling(&mut self, controlling: bool) {
++        self.checklistset.set_controlling(controlling);
++    }
++
+     /// Add a STUN server by address and transport to use for gathering potential candidates
+     #[tracing::instrument(
+         name = "ice_add_stun_server",
+diff --git a/rice-proto/src/capi.rs b/rice-proto/src/capi.rs
+index 7c54322..0ea768e 100644
+--- a/rice-proto/src/capi.rs
++++ b/rice-proto/src/capi.rs
+@@ -347,6 +347,21 @@ pub unsafe extern "C" fn rice_agent_get_controlling(agent: *const RiceAgent) ->
+     }
+ }
+ 
++/// Set the controlling state of the `RiceAgent`.
++///
++/// This value can change during ICE processing.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rice_agent_set_controlling(agent: *const RiceAgent, controlling: bool) {
++    unsafe {
++        let agent = Arc::from_raw(agent);
++        let mut proto_agent = agent.proto_agent.lock().unwrap();
++        proto_agent.set_controlling(controlling);
++
++        drop(proto_agent);
++        core::mem::forget(agent);
++    }
++}
++
+ /// Return value of `rice_agent_poll()`.
+ #[derive(Debug)]
+ #[repr(C)]
+diff --git a/rice-proto/src/conncheck.rs b/rice-proto/src/conncheck.rs
+index 227d9c8..067d86b 100644
+--- a/rice-proto/src/conncheck.rs
++++ b/rice-proto/src/conncheck.rs
+@@ -2176,6 +2176,14 @@ impl ConnCheckListSet {
+         self.controlling
+     }
+ 
++    /// Set whether the set is in the controlling mode.
++    pub fn set_controlling(&mut self, controlling: bool) {
++        self.controlling = controlling;
++        for l in self.checklists.iter_mut() {
++            l.set_controlling(controlling);
++        }
++    }
++
+     /// Set the minimum amount of time between subsequent STUN requests sent.
+     ///
+     /// This is known as the Ta value in the ICE specification.
+@@ -5144,6 +5152,24 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn set_controlling_updates_checklists() {
++        let _log = crate::tests::test_init_log();
++        let mut set = ConnCheckListSet::builder(0, false).build();
++        let before = set.new_list();
++        set.set_controlling(true);
++        assert!(set.controlling());
++        let after = set.new_list();
++        for id in [before, after] {
++            assert!(set.list(id).unwrap().controlling);
++        }
++        set.set_controlling(false);
++        assert!(!set.controlling());
++        for id in [before, after] {
++            assert!(!set.list(id).unwrap().controlling);
++        }
++    }
++
+     impl FineControlBuilder {
+         fn controlling(mut self, controlling: bool) -> Self {
+             self.controlling = controlling;
+-- 
+2.43.0
+
