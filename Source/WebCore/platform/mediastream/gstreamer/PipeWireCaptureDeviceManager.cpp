@@ -68,7 +68,11 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
 
     GST_DEBUG("Checking with Camera portal");
     if (!portal || !portal->isCameraPresent()) {
-        GST_DEBUG("Portal not present or has no camera");
+        // Device monitors leave the PipeWire device provider out once registerWebKitGStreamerElements() has taken its
+        // rank away, and the cameras PipeWire takes from libcamera often have no other provider: list the cameras of
+        // the default PipeWire remote here.
+        GST_DEBUG("Portal not present or has no camera, using the default PipeWire remote");
+        addDevicesFromPipeWire(-1);
         callback();
         return;
     }
@@ -82,20 +86,25 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
         }
 
         GST_DEBUG("FD from portal: %d", *fd);
-        g_object_set(m_pipewireDeviceProvider.get(), "fd", *fd, nullptr);
-        gst_device_provider_start(m_pipewireDeviceProvider.get());
-
-        GList* devices = gst_device_provider_get_devices(m_pipewireDeviceProvider.get());
-        GST_DEBUG("Provisioning VideoCaptureDeviceManager with %u device(s).", g_list_length(devices));
-        auto& manager = GStreamerVideoCaptureDeviceManager::singleton();
-        while (devices) {
-            manager.addDevice(adoptGRef(GST_DEVICE_CAST(devices->data)));
-            devices = g_list_delete_link(devices, devices);
-        }
-
-        gst_device_provider_stop(m_pipewireDeviceProvider.get());
+        addDevicesFromPipeWire(*fd);
         callback();
     });
+}
+
+void PipeWireCaptureDeviceManager::addDevicesFromPipeWire(int fd)
+{
+    g_object_set(m_pipewireDeviceProvider.get(), "fd", fd, nullptr);
+    gst_device_provider_start(m_pipewireDeviceProvider.get());
+
+    GList* devices = gst_device_provider_get_devices(m_pipewireDeviceProvider.get());
+    GST_DEBUG("Provisioning VideoCaptureDeviceManager with %u device(s).", g_list_length(devices));
+    auto& manager = GStreamerVideoCaptureDeviceManager::singleton();
+    while (devices) {
+        manager.addDevice(adoptGRef(GST_DEVICE_CAST(devices->data)));
+        devices = g_list_delete_link(devices, devices);
+    }
+
+    gst_device_provider_stop(m_pipewireDeviceProvider.get());
 }
 
 CaptureSourceOrError PipeWireCaptureDeviceManager::createCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)

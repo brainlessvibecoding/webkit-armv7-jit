@@ -44,6 +44,8 @@ public:
     CaptureSourceOrError createCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
 
 private:
+    void addDevicesFromPipeWire(int fd);
+
     OptionSet<CaptureDevice::DeviceType> m_deviceTypes;
     GRefPtr<GstDeviceProvider> m_pipewireDeviceProvider;
     Vector<CaptureDevice> m_devices;

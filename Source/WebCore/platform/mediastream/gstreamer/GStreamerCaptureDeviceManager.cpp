@@ -131,6 +131,11 @@ void GStreamerCaptureDeviceManager::devicesChanged()
 {
     GST_INFO_OBJECT(m_deviceMonitor.get(), "RealtimeMediaSourceCenter notified devices list update, clearing our internal cache");
     stopMonitor();
+    clearDevices();
+}
+
+void GStreamerCaptureDeviceManager::clearDevices()
+{
     m_gstreamerDevices.clear();
     m_devices.clear();
 }

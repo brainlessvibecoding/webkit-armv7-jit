@@ -68,7 +68,7 @@ GStreamerVideoCaptureDeviceManager::GStreamerVideoCaptureDeviceManager()
 
 void GStreamerVideoCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void()>&& callback)
 {
-    m_devices.clear();
+    clearDevices();
     m_pipewireCaptureDeviceManager->computeCaptureDevices(WTF::move(callback));
 }
 

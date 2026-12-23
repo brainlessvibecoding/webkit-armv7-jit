@@ -65,6 +65,8 @@ public:
     virtual void teardown();
 
 protected:
+    void clearDevices();
+
     Vector<CaptureDevice> m_devices;
 
 private:
