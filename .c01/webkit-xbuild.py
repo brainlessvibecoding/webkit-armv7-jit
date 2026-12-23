@@ -123,6 +123,9 @@ LIBRICE_SHA256 = "4671e1835f9ab0f8d87e8d9e22b6bfb06f928aeae442841ab81881dff61e3f
 RUST = "1.100.1"
 LIBRICE_WORK = os.path.join(xb.X, "work-librice")
 LIBRICE_LIBS = ("librice-proto.so.0", "librice-io.so.0")
+# applied to the release in this order: rootfs/librice/ of the phone repository, .c01/librice/ in the fork's tree
+LIBRICE_PATCHES = sorted(glob.glob(os.path.join(xb.ROOT, "rootfs", "librice", "*.patch"))
+                         or glob.glob(os.path.join(HERE, "librice", "*.patch")))
 # the C compiler and linker for Rust's armv7 musl target: the phone's Alpine through the sysroot, musl linked
 # dynamically (-crt-static below), as the toolchain file's flags
 RUST_CC = """#!/bin/sh
@@ -232,7 +235,8 @@ def prepare(tree=None):
 def build_librice():
     """librice into work-librice/stage and the sysroot, once for each version, toolchain and set of commands"""
     stamp = os.path.join(LIBRICE_WORK, "setup.txt")
-    base = f"{LIBRICE_URL} {LIBRICE_SHA256}\n{RUST_CC}\n{LIBRICE_BUILD}"
+    base = f"{LIBRICE_URL} {LIBRICE_SHA256}\n{RUST_CC}\n{LIBRICE_BUILD}" + "".join(
+        f"\n{os.path.basename(p)}\n{open(p).read()}" for p in LIBRICE_PATCHES)
     stage = os.path.join(LIBRICE_WORK, "stage", "usr")
     if not (os.path.isfile(stamp) and open(stamp).read() == base and os.path.isfile(os.path.join(stage, "lib", LIBRICE_LIBS[0]))):
         print(f"building librice {LIBRICE_VERSION}", flush=True)
@@ -247,6 +251,9 @@ def build_librice():
         shutil.rmtree(src, ignore_errors=True)
         os.makedirs(src)
         subprocess.run(["tar", "-xzf", tarball, "-C", src, "--strip-components=1"], check=True)
+        for patch in LIBRICE_PATCHES:
+            if subprocess.run(["git", "apply", patch], cwd=src).returncode:
+                sys.exit(f"{patch} does not apply to librice {LIBRICE_VERSION}")
         cc = os.path.join(LIBRICE_WORK, "rust-cc")
         open(cc, "w").write(RUST_CC)
         os.chmod(cc, 0o755)

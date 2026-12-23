@@ -1,0 +1,55 @@
+From 5ee9bd5810513996bcaffaf635442f2ebaa95e6e Mon Sep 17 00:00:00 2001
+From: Knut Saastad <knut.saastad@pexip.com>
+Date: Wed, 14 Oct 2026 20:44:29 +0000
+Subject: [PATCH] conncheck: don't panic on multiple TURN DATA indications in
+ one TCP read
+
+ConnCheckListSet::incoming_data_or_stun() started with
+
+    if !pending_recv.is_empty() {
+        panic!("Previous data has not been completely handled yet");
+    }
+
+With a TCP (or TLS) connection to the TURN server, a single read can
+contain several DATA indications.  The TURN receive path hands the
+first one to incoming_data_or_stun(), queues its application data on
+pending_recv, and then drains the remaining indications from the TURN
+client with poll_recv(), calling incoming_data_or_stun() for each of
+them.  The first payload is necessarily still queued at that point, so
+any read containing two or more DATA indications aborted the process.
+This is easy to hit with TURN over TCP as soon as the media rate is
+high enough for indications to be coalesced into one read.
+
+The assertion is stale: pending_recv is a FIFO queue that is drained by
+poll_recv() in arrival order, and the receive path already reports
+have_more_data so the caller knows to drain it.  Queuing more data
+behind earlier data is exactly what it is for.  Remove the assertion.
+
+Test: turn_tcp_multiple_data_indications_in_one_recv feeds three
+concatenated DATA indications (160, 1296 and 1200 bytes) in a single
+TCP receive and checks that all three payloads are returned in order
+by poll_recv().  It panics with the message above without the fix.
+
+(cherry picked from commit b730e26378b47c8f7716840957c7c90807eb3aa1,
+without its test, which needs API of later releases than 0.4.3)
+---
+ rice-proto/src/conncheck.rs | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/rice-proto/src/conncheck.rs b/rice-proto/src/conncheck.rs
+index 4a9679c..ecaac7a 100644
+--- a/rice-proto/src/conncheck.rs
++++ b/rice-proto/src/conncheck.rs
+@@ -2336,9 +2336,6 @@ impl ConnCheckListSet {
+         transmit: Transmit<T>,
+         turn_client_id: Option<(StunAgentId, SocketAddr)>,
+     ) -> HandleRecvReply<T> {
+-        if !self.checklists[checklist_i].pending_recv.is_empty() {
+-            panic!("Previous data has not been complete handled yet");
+-        }
+         let (agent_id, checklist_i) = self.checklists[checklist_i]
+             .find_agent_for_5tuple(transmit.transport, transmit.to, transmit.from)
+             .map(|agent| (agent.0, checklist_i))
+-- 
+2.43.0
+
