@@ -650,7 +650,8 @@ GRefPtr<GstCaps> capsFromSDPMedia(const GstSDPMedia* media)
             // Remove attributes unrelated with codec preferences, potentially leading to internal
             // webrtcbin confusions such as duplicated RTP direction attributes for instance.
             gst_structure_remove_fields(structure, "a-setup", "a-ice-ufrag", "a-ice-pwd", "a-sendrecv", "a-inactive",
-                "a-sendonly", "a-recvonly", "a-end-of-candidates", nullptr);
+                "a-sendonly", "a-recvonly", "a-end-of-candidates", "a-fingerprint", "a-candidate", "a-rtcp",
+                "a-ice-options", nullptr);
 
             if (auto name = gstStructureGetString(structure, "encoding-name"_s)) {
                 auto encodingName = convertToASCIIUppercase(name.span());
