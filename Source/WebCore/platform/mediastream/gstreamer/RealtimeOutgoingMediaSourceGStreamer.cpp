@@ -411,8 +411,7 @@ void RealtimeOutgoingMediaSourceGStreamer::replaceTrack(const RefPtr<MediaStream
         g_object_get(m_transceiver.get(), "codec-preferences", &caps.outPtr(), nullptr);
 
         m_pendingTrackId = trackPrivate ? trackPrivate->id() : emptyString();
-        auto newCaps = adoptGRef(gst_caps_make_writable(caps.leakRef()));
-        gst_caps_map_in_place(newCaps.get(), [](auto*, auto* structure, gpointer userData) -> gboolean {
+        auto updateMsid = [](GstCapsFeatures*, GstStructure* structure, gpointer userData) -> gboolean {
             if (!gst_structure_has_field_typed(structure, "a-msid", G_TYPE_STRING)) [[unlikely]]
                 return TRUE;
 
@@ -425,9 +424,20 @@ void RealtimeOutgoingMediaSourceGStreamer::replaceTrack(const RefPtr<MediaStream
             }
 
             return TRUE;
-        }, this);
+        };
+        auto newCaps = adoptGRef(gst_caps_make_writable(caps.leakRef()));
+        gst_caps_map_in_place(newCaps.get(), updateMsid, this);
         g_object_freeze_notify(G_OBJECT(m_transceiver.get()));
         g_object_set(m_transceiver.get(), "codec-preferences", newCaps.get(), nullptr);
+
+        // webrtcbin accepts only caps matching the codec preferences, so the msid has to change in our filter as well. Otherwise
+        // the negotiation fails if no packet was sent before the track was replaced.
+        GRefPtr<GstCaps> rtpCaps;
+        g_object_get(m_rtpCapsfilter.get(), "caps", &rtpCaps.outPtr(), nullptr);
+        auto newRtpCaps = adoptGRef(gst_caps_make_writable(rtpCaps.leakRef()));
+        gst_caps_map_in_place(newRtpCaps.get(), updateMsid, this);
+        g_object_set(m_rtpCapsfilter.get(), "caps", newRtpCaps.get(), nullptr);
+
         m_pendingTrackId = emptyString();
         g_object_thaw_notify(G_OBJECT(m_transceiver.get()));
     }
