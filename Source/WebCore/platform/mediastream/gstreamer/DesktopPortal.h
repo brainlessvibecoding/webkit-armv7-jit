@@ -52,6 +52,7 @@ protected:
     GRefPtr<GDBusProxy> m_proxy;
     ResponseCallback m_currentResponseCallback;
     unsigned m_responseSignalId { 0 };
+    GRefPtr<GCancellable> m_cancellable;
 };
 
 class DesktopPortalCamera : public DesktopPortal {

@@ -92,6 +92,9 @@ DesktopPortal::DesktopPortal(ASCIILiteral interfaceName, GRefPtr<GDBusProxy>&& p
 
 DesktopPortal::~DesktopPortal()
 {
+    if (m_cancellable)
+        g_cancellable_cancel(m_cancellable.get());
+
     if (m_responseSignalId)
         g_dbus_connection_signal_unsubscribe(g_dbus_proxy_get_connection(m_proxy.get()), m_responseSignalId);
 
@@ -182,16 +185,20 @@ void DesktopPortalCamera::accessCamera(Function<void(std::optional<int>)>&& call
             self.notifyResponse(parameters);
         }), this, nullptr);
 
-    g_dbus_proxy_call(m_proxy.get(), "AccessCamera", g_variant_new("(a{sv})", &options), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, reinterpret_cast<GAsyncReadyCallback>(+[](GDBusProxy* proxy, GAsyncResult* result, gpointer userData) {
-        Ref portal = adoptRef(*static_cast<DesktopPortalCamera*>(userData));
+    m_cancellable = adoptGRef(g_cancellable_new());
+    g_dbus_proxy_call(m_proxy.get(), "AccessCamera", g_variant_new("(a{sv})", &options), G_DBUS_CALL_FLAGS_NONE, -1, m_cancellable.get(), reinterpret_cast<GAsyncReadyCallback>(+[](GDBusProxy* proxy, GAsyncResult* result, gpointer userData) {
         GUniqueOutPtr<GError> error;
         auto finalResult = adoptGRef(g_dbus_proxy_call_finish(proxy, result, &error.outPtr()));
+        if (!error || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            return;
+
         // A request the portal refuses gets no Request object, so no Response signal comes for it.
-        if (error && portal->m_responseSignalId) {
+        auto& self = *static_cast<DesktopPortalCamera*>(userData);
+        if (self.m_responseSignalId) {
             gst_printerrln("Camera portal request failed: %s", error->message);
-            portal->notifyResponse(nullptr);
+            self.notifyResponse(nullptr);
         }
-    }), &Ref { *this }.leakRef());
+    }), this);
 }
 
 std::optional<int> DesktopPortalCamera::openCameraPipewireRemote()
