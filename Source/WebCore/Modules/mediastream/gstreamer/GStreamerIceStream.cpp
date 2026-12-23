@@ -265,7 +265,9 @@ void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream
     gsize dataSize;
     auto recvData = rice_stream_poll_recv(stream->priv->riceStream.get(), &componentId, &dataSize);
     while (recvData) {
-        GRefPtr transport = adoptGRef(webkitGstWebRTCIceStreamFindTransport(GST_WEBRTC_ICE_STREAM(stream), static_cast<GstWebRTCICEComponent>(componentId)));
+        // librice numbers the components as ICE does, from 1 for RTP; GStreamer's enumeration starts at 0.
+        auto component = componentId == 2 ? GST_WEBRTC_ICE_COMPONENT_RTCP : GST_WEBRTC_ICE_COMPONENT_RTP;
+        GRefPtr transport = adoptGRef(webkitGstWebRTCIceStreamFindTransport(GST_WEBRTC_ICE_STREAM(stream), component));
         if (!transport) [[unlikely]] {
             rice_free_data(recvData);
             break;
