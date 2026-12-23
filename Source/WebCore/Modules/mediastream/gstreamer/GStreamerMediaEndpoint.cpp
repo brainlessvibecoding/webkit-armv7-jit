@@ -725,6 +725,19 @@ void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage, Desc
             }
 
             auto allowedCaps = capsFromSDPMedia(media);
+            if (descriptionType == DescriptionType::Remote) {
+                // The answer needs the msid of our track instead of the peer's.
+                allowedCaps = adoptGRef(gst_caps_make_writable(allowedCaps.leakRef()));
+                if (const auto& track = source->track()) {
+                    auto sourceMsid = makeString(source->mediaStreamID(), ' ', track->id());
+                    gst_caps_set_simple(allowedCaps.get(), "a-msid", G_TYPE_STRING, sourceMsid.utf8().data(), nullptr);
+                } else {
+                    gst_caps_map_in_place(allowedCaps.get(), [](auto*, auto* structure, gpointer) -> gboolean {
+                        gst_structure_remove_field(structure, "a-msid");
+                        return TRUE;
+                    }, nullptr);
+                }
+            }
             source->configure(WTF::move(allowedCaps));
             if (!source->pad()) {
                 auto rtpCaps = source->rtpCaps();
