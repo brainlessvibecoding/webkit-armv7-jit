@@ -138,6 +138,9 @@ static void webkitGstWebRTCIceTransportConstructed(GObject* object)
 
     self->priv->sink = makeGStreamerElement("appsink"_s, makeString("ice-sink-"_s, id));
     self->priv->src = makeGStreamerElement("appsrc"_s, makeString("ice-src-"_s, id));
+    // The jitterbuffer needs the arrival time of the packets, without it the clock skew is never corrected and a late
+    // first packet delays the whole stream.
+    g_object_set(self->priv->src.get(), "format", GST_FORMAT_TIME, "is-live", TRUE, "do-timestamp", TRUE, nullptr);
     transport->sink = self->priv->sink.get();
     transport->src = self->priv->src.get();
     counter.exchangeAdd(1);
