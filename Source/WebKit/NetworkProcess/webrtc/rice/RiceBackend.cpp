@@ -432,7 +432,6 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
         if (!sockets)
             return G_SOURCE_REMOVE;
 
-        bool isClosed = false;
         RiceIoRecv recv;
         std::array<uint8_t, 16384> data;
         rice_sockets_recv(sockets.get(), data.data(), data.size(), &recv);
@@ -450,11 +449,12 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
             break;
         }
         case RICE_IO_RECV_CLOSED:
-            isClosed = true;
+            // Only this TCP connection was closed by its peer, the other sockets of the stream are still in use.
+            rice_sockets_remove_tcp(sockets.get(), recv.closed.to, recv.closed.from);
             break;
         }
         rice_recv_clear(&recv);
-        return isClosed ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+        return G_SOURCE_CONTINUE;
     }), recvData, reinterpret_cast<GDestroyNotify>(destroyRecvSourceData));
 
     g_source_attach(source.get(), m_runLoop->mainContext());
