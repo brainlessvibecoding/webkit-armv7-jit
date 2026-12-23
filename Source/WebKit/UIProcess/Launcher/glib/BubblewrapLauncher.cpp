@@ -27,7 +27,6 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <wtf/FileSystem.h>
-#include <wtf/NeverDestroyed.h>
 #include <wtf/UUID.h>
 #include <wtf/UniStdExtras.h>
 #include <wtf/glib/Application.h>
@@ -170,21 +169,16 @@ static void createBwrapInfo(GSubprocessLauncher* launcher, Vector<CString>& args
 
 static int createFlatpakInfo(const char* instanceID)
 {
-    static NeverDestroyed<GUniquePtr<char>> data;
-    static size_t size;
+    GUniquePtr<GKeyFile> keyFile(g_key_file_new());
+    g_key_file_set_string(keyFile.get(), "Application", "name", WTF::applicationID().data());
+    g_key_file_set_string(keyFile.get(), "Instance", "instance-id", instanceID);
 
-    if (!data.get()) {
-        GUniquePtr<GKeyFile> keyFile(g_key_file_new());
-        g_key_file_set_string(keyFile.get(), "Application", "name", WTF::applicationID().data());
-        g_key_file_set_string(keyFile.get(), "Instance", "instance-id", instanceID);
+    if (remoteInspectorEnabled())
+        g_key_file_set_string(keyFile.get(), "Context", "shared", "network;");
 
-        if (remoteInspectorEnabled())
-            g_key_file_set_string(keyFile.get(), "Context", "shared", "network;");
-
-        data->reset(g_key_file_to_data(keyFile.get(), &size, nullptr));
-    }
-
-    return createSealedMemFdWithData("flatpak-info", data->get(), size);
+    size_t size;
+    GUniquePtr<char> data(g_key_file_to_data(keyFile.get(), &size, nullptr));
+    return createSealedMemFdWithData("flatpak-info", data.get(), size);
 }
 
 enum class BindFlags {
