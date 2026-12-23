@@ -260,7 +260,8 @@ static inline GstWebRTCBundlePolicy bundlePolicyFromConfiguration(const MediaEnd
 {
     switch (configuration.bundlePolicy) {
     case RTCBundlePolicy::Balanced:
-        return GST_WEBRTC_BUNDLE_POLICY_BALANCED;
+        // webrtcbin does not implement balanced and keeps its default, none, which offers no BUNDLE group. max-compat
+        // is the nearest policy it implements that offers one.
     case RTCBundlePolicy::MaxCompat:
         return GST_WEBRTC_BUNDLE_POLICY_MAX_COMPAT;
     case RTCBundlePolicy::MaxBundle:
