@@ -39,7 +39,9 @@
 
 namespace WebCore {
 
-static const Seconds s_dbusCallTimeout = 10_ms;
+// The calls block the main thread. The portal answers in a few milliseconds (it took 8 to open a PipeWire remote on a
+// phone), more on a loaded system.
+static const Seconds s_dbusCallTimeout = 1_s;
 
 static GRefPtr<GDBusProxy> createDBusProxy(ASCIILiteral interfaceName)
 {
