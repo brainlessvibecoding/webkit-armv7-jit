@@ -187,9 +187,15 @@ static gboolean webkitGstWebRTCIceStreamGatherCandidates(GstWebRTCICEStream* ice
         turnAddressValues.append(addr.get());
     auto turnAddressDataStorage = turnAddressValues.span();
 
+    // rice_component_gather_candidates() takes the TURN configurations and frees them.
     Vector<RiceTurnConfig*> turnConfigValues;
-    for (const auto& config : turnConfigs)
+    for (auto& config : turnConfigs) {
+#if RICE_CHECK_VERSION(0, 4, 0)
+        turnConfigValues.append(config.release());
+#else
         turnConfigValues.append(config.get());
+#endif
+    }
     auto turnConfigDataStorage = turnConfigValues.span();
 
     auto error = rice_component_gather_candidates(component.get(), riceAddressValues.size(), addressDataStorage.data(), riceTransportStorage.data(), turnConfigs.size(), turnAddressDataStorage.data(), turnConfigDataStorage.data());
