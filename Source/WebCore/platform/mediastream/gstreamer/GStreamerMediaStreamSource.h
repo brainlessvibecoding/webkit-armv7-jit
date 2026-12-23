@@ -56,6 +56,8 @@ void webkitMediaStreamSrcSetStream(WebKitMediaStreamSrc*, WebCore::MediaStreamPr
 void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc*, WebCore::MediaStreamTrackPrivate*, bool consumerIsVideoPlayer = false);
 void webkitMediaStreamSrcReplaceTrack(WebKitMediaStreamSrc*, WTF::RefPtr<WebCore::MediaStreamTrackPrivate>&&);
 void webkitMediaStreamSrcConfigureAudioTracks(WebKitMediaStreamSrc*, float volume, bool isMuted, bool isPlaying);
+// An ended track can still be replaced with another one, so do not send EOS downstream when that happens.
+void webkitMediaStreamSrcSetKeepsStreamOnTrackEnd(WebKitMediaStreamSrc*, bool);
 bool webkitMediaStreamSrcSignalEndOfStream(WebKitMediaStreamSrc*);
 bool webkitMediaStreamSrcHasPrerolled(WebKitMediaStreamSrc*);
 

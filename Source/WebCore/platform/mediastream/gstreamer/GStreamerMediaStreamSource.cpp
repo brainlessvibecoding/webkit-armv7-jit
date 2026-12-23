@@ -412,6 +412,11 @@ public:
             return;
 
         GST_INFO_OBJECT(m_src.get(), "Track ended, parent: %" GST_PTR_FORMAT, parent.get());
+        if (parentKeepsStreamOnTrackEnd()) {
+            stopObserving();
+            return;
+        }
+
         sourceStopped();
         m_isEnded = true;
         webkitMediaStreamSrcEnsureStreamCollectionPosted(WEBKIT_MEDIA_STREAM_SRC(parent.get()));
@@ -569,6 +574,7 @@ public:
 
     GstStream* stream() const { return m_stream.get(); }
 
+    bool parentKeepsStreamOnTrackEnd();
     void updateFirstVideoSampleSeenFlag();
     bool receivedAudioSampleBeforeVideo();
 
@@ -895,6 +901,7 @@ struct _WebKitMediaStreamSrcPrivate {
     Atomic<unsigned> videoPadCounter;
     unsigned groupId;
     bool firstVideoSampleSeen { false };
+    bool keepsStreamOnTrackEnd { false };
 };
 
 enum {
@@ -902,6 +909,12 @@ enum {
     WEBKIT_MEDIASTREAM_SRC_PROP_IS_LIVE,
     WEBKIT_MEDIASTREAM_SRC_PROP_LAST
 };
+
+bool InternalSource::parentKeepsStreamOnTrackEnd()
+{
+    auto parent = m_parent.get();
+    return parent && WEBKIT_MEDIA_STREAM_SRC_CAST(parent.get())->priv->keepsStreamOnTrackEnd;
+}
 
 void InternalSource::updateFirstVideoSampleSeenFlag()
 {
@@ -1414,6 +1427,11 @@ void webkitMediaStreamSrcReplaceTrack(WebKitMediaStreamSrc* self, RefPtr<MediaSt
     auto sourceId = self->priv->sources.keys().begin();
     const auto& source = self->priv->sources.get(*sourceId);
     source->replaceTrack(WTF::move(newTrack));
+}
+
+void webkitMediaStreamSrcSetKeepsStreamOnTrackEnd(WebKitMediaStreamSrc* self, bool keepsStreamOnTrackEnd)
+{
+    self->priv->keepsStreamOnTrackEnd = keepsStreamOnTrackEnd;
 }
 
 bool webkitMediaStreamSrcSignalEndOfStream(WebKitMediaStreamSrc* self)

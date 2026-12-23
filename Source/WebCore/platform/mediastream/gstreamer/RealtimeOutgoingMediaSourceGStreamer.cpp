@@ -50,6 +50,7 @@ RealtimeOutgoingMediaSourceGStreamer::RealtimeOutgoingMediaSourceGStreamer(Type 
 
     m_track = track.privateTrack();
     m_outgoingSource = webkitMediaStreamSrcNew();
+    webkitMediaStreamSrcSetKeepsStreamOnTrackEnd(WEBKIT_MEDIA_STREAM_SRC_CAST(m_outgoingSource.get()), true);
     GST_DEBUG_OBJECT(m_bin.get(), "Created outgoing source %" GST_PTR_FORMAT, m_outgoingSource.get());
     gst_bin_add(GST_BIN_CAST(m_bin.get()), m_outgoingSource.get());
     webkitMediaStreamSrcAddTrack(WEBKIT_MEDIA_STREAM_SRC(m_outgoingSource.get()), m_track.get());
@@ -393,6 +394,7 @@ void RealtimeOutgoingMediaSourceGStreamer::replaceTrack(const RefPtr<MediaStream
         }
     } else if (trackPrivate) {
         m_outgoingSource = webkitMediaStreamSrcNew();
+        webkitMediaStreamSrcSetKeepsStreamOnTrackEnd(WEBKIT_MEDIA_STREAM_SRC_CAST(m_outgoingSource.get()), true);
         gst_bin_add(GST_BIN_CAST(m_bin.get()), m_outgoingSource.get());
         webkitMediaStreamSrcAddTrack(WEBKIT_MEDIA_STREAM_SRC_CAST(m_outgoingSource.get()), trackPrivate.get());
         gst_element_link(m_outgoingSource.get(), m_inputSelector.get());
