@@ -30,6 +30,10 @@ class GStreamerVideoRTPPacketizer final : public GStreamerRTPPacketizer {
 public:
     static RefPtr<GStreamerVideoRTPPacketizer> create(RefPtr<UniqueSSRCGenerator>, const GstStructure* codecParameters, GUniquePtr<GstStructure>&& encodingParameters);
 
+    // The codec string (as in RFC 6381, "avc1.42e01f") the encoder of a payload with these RTP parameters is set to,
+    // empty for an encoding not supported.
+    static String codecForRTPParameters(const GstStructure*);
+
     void updateStats() final;
 
 private:

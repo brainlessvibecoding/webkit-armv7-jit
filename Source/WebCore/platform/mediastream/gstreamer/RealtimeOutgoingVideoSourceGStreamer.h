@@ -36,6 +36,7 @@ public:
 
     [[nodiscard]] GRefPtr<GstPad> outgoingSourcePad() const final;
     RefPtr<GStreamerRTPPacketizer> createPacketizer(RefPtr<UniqueSSRCGenerator>, const GstStructure*, GUniquePtr<GstStructure>&&) final;
+    GRefPtr<GstCaps> codecsInSendingOrder(GRefPtr<GstCaps>&&) const final;
 
     void dispatchBitrateRequest(uint32_t bitrate) final;
 

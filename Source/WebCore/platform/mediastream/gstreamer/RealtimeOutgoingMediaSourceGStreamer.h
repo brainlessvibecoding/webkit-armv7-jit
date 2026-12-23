@@ -72,6 +72,8 @@ public:
 
     [[nodiscard]] virtual GRefPtr<GstPad> outgoingSourcePad() const = 0;
     virtual RefPtr<GStreamerRTPPacketizer> createPacketizer(RefPtr<UniqueSSRCGenerator>, const GstStructure*, GUniquePtr<GstStructure>&&) = 0;
+    // The negotiated codecs in the order they are tried for sending, the remote's order by default.
+    virtual GRefPtr<GstCaps> codecsInSendingOrder(GRefPtr<GstCaps>&& codecPreferences) const { return WTF::move(codecPreferences); }
 
     void replaceTrack(const RefPtr<MediaStreamTrack>&);
 

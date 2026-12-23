@@ -84,6 +84,31 @@ RefPtr<GStreamerRTPPacketizer> RealtimeOutgoingVideoSourceGStreamer::createPacke
     return GStreamerVideoRTPPacketizer::create(ssrcGenerator, codecParameters, WTF::move(encodingParameters));
 }
 
+GRefPtr<GstCaps> RealtimeOutgoingVideoSourceGStreamer::codecsInSendingOrder(GRefPtr<GstCaps>&& codecPreferences) const
+{
+    // The remote takes any of the negotiated codecs (RFC 3264, section 5.1) and should get the first it listed (section
+    // 6.1). That one may be encoded in software here while another has a hardware encoder, as a constrained baseline
+    // H.264 next to a high profile one or to VP9 can: the codecs with a hardware encoder are tried first, each group in
+    // the remote's order.
+    auto& registryScanner = GStreamerRegistryScanner::singleton();
+    auto hardwareCodecs = adoptGRef(gst_caps_new_empty());
+    auto otherCodecs = adoptGRef(gst_caps_new_empty());
+    unsigned totalCodecs = gst_caps_get_size(codecPreferences.get());
+    for (unsigned i = 0; i < totalCodecs; i++) {
+        const auto* codecParameters = gst_caps_get_structure(codecPreferences.get(), i);
+        auto codec = GStreamerVideoRTPPacketizer::codecForRTPParameters(codecParameters);
+        bool hasHardwareEncoder = !codec.isEmpty() && registryScanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Encoding, codec, true);
+        gst_caps_append_structure(hasHardwareEncoder ? hardwareCodecs.get() : otherCodecs.get(), gst_structure_copy(codecParameters));
+    }
+
+    if (gst_caps_is_empty(hardwareCodecs.get()) || gst_caps_is_empty(otherCodecs.get()))
+        return WTF::move(codecPreferences);
+
+    gst_caps_append(hardwareCodecs.get(), otherCodecs.leakRef());
+    GST_DEBUG_OBJECT(m_bin.get(), "Codecs in sending order: %" GST_PTR_FORMAT, hardwareCodecs.get());
+    return hardwareCodecs;
+}
+
 void RealtimeOutgoingVideoSourceGStreamer::dispatchBitrateRequest(uint32_t bitrate)
 {
     gst_element_send_event(m_bin.get(), gst_event_new_custom(GST_EVENT_CUSTOM_DOWNSTREAM_OOB, gst_structure_new("encoder-bitrate-change-request", "bitrate", G_TYPE_UINT, static_cast<uint32_t>(bitrate / 1000), nullptr)));

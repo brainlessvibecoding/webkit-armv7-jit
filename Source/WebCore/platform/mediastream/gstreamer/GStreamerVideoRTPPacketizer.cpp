@@ -38,6 +38,66 @@ namespace WebCore {
 GST_DEBUG_CATEGORY(webkit_webrtc_video_rtp_packetizer_debug);
 #define GST_CAT_DEFAULT webkit_webrtc_video_rtp_packetizer_debug
 
+String GStreamerVideoRTPPacketizer::codecForRTPParameters(const GstStructure* rtpParameters)
+{
+    auto encodingName = gstStructureGetString(rtpParameters, "encoding-name"_s);
+    if (!encodingName)
+        return { };
+
+    auto encoding = String(encodingName.span()).convertToASCIILowercase();
+    if (encoding == "vp8"_s)
+        return "vp8"_s;
+
+    if (encoding == "vp9"_s) {
+        VPCodecConfigurationRecord record;
+        record.codecName = "vp09"_s;
+        if (auto vp9Profile = gstStructureGetString(rtpParameters, "profile-id"_s)) {
+            if (auto profile = parseInteger<uint8_t>(vp9Profile.span()))
+                record.profile = *profile;
+        }
+        return createVPCodecParametersString(record);
+    }
+
+    if (encoding == "h264"_s) {
+        auto profileLevelID = gstStructureGetString(rtpParameters, "profile-level-id"_s);
+        if (!profileLevelID.isEmpty())
+            return makeString("avc1."_s, profileLevelID.span());
+
+        auto profileValue = gstStructureGetString(rtpParameters, "profile"_s);
+        auto profile = profileValue ? profileValue : "constrained-baseline"_s;
+
+        const guint8 CSF0 = 0x80;
+        const guint8 CSF1 = 0x40;
+        const guint8 CSF4 = 0x08;
+        const guint8 CSF5 = 0x04;
+
+        AVCParameters parameters;
+        if (profile == "baseline"_s) {
+            parameters.profileIDC = 66;
+            parameters.constraintsFlags = CSF0;
+        } else if (profile == "constrained-baseline"_s) {
+            parameters.profileIDC = 66;
+            parameters.constraintsFlags = CSF0 | CSF1;
+        } else if (profile == "main"_s)
+            parameters.profileIDC = 77;
+        else if (profile == "constrained-high"_s) {
+            parameters.profileIDC = 100;
+            parameters.constraintsFlags = CSF4 | CSF5;
+        } else if (profile == "high"_s)
+            parameters.profileIDC = 100;
+        return createAVCCodecParametersString(parameters);
+    }
+
+    // FIXME: profile tier level?
+    if (encoding == "h265"_s)
+        return createHEVCCodecParametersString({ });
+
+    if (encoding == "av1"_s)
+        return createAV1CodecParametersString({ });
+
+    return { };
+}
+
 RefPtr<GStreamerVideoRTPPacketizer> GStreamerVideoRTPPacketizer::create(RefPtr<UniqueSSRCGenerator> ssrcGenerator, const GstStructure* parameters, GUniquePtr<GstStructure>&& encodingParameters)
 {
     static std::once_flag debugRegisteredFlag;
@@ -64,66 +124,20 @@ RefPtr<GStreamerVideoRTPPacketizer> GStreamerVideoRTPPacketizer::create(RefPtr<U
     GRefPtr<GstElement> payloader = gst_element_factory_create(lookupResult.factory.get(), nullptr);
     GST_DEBUG("Using %" GST_PTR_FORMAT " for %s RTP packetizing", payloader.get(), encoding.ascii().data());
 
-    auto codec = emptyString();
-    if (encoding == "vp8"_s) {
-        if (gstObjectHasProperty(payloader.get(), "picture-id-mode"_s))
-            gst_util_set_object_arg(G_OBJECT(payloader.get()), "picture-id-mode", "15-bit");
-
-        codec = "vp8"_s;
-    } else if (encoding == "vp9"_s) {
-        if (gstObjectHasProperty(payloader.get(), "picture-id-mode"_s))
-            gst_util_set_object_arg(G_OBJECT(payloader.get()), "picture-id-mode", "15-bit");
-
-        VPCodecConfigurationRecord record;
-        record.codecName = "vp09"_s;
-        if (auto vp9Profile = gstStructureGetString(codecParameters.get(), "profile-id"_s)) {
-            if (auto profile = parseInteger<uint8_t>(vp9Profile.span()))
-                record.profile = *profile;
-        }
-        codec = createVPCodecParametersString(record);
-    } else if (encoding == "h264"_s) {
-        gst_util_set_object_arg(G_OBJECT(payloader.get()), "aggregate-mode", "zero-latency");
-        g_object_set(payloader.get(), "config-interval", -1, nullptr);
-
-        auto profileLevelID = gstStructureGetString(codecParameters.get(), "profile-level-id"_s);
-        if (!profileLevelID.isEmpty()) {
-            codec = makeString("avc1."_s, profileLevelID.span());
-            gst_structure_remove_field(codecParameters.get(), "profile-level-id");
-        } else {
-            auto profileValue = gstStructureGetString(codecParameters.get(), "profile"_s);
-            auto profile = profileValue ? profileValue : "constrained-baseline"_s;
-
-            const guint8 CSF0 = 0x80;
-            const guint8 CSF1 = 0x40;
-            const guint8 CSF4 = 0x08;
-            const guint8 CSF5 = 0x04;
-
-            AVCParameters parameters;
-            if (profile == "baseline"_s) {
-                parameters.profileIDC = 66;
-                parameters.constraintsFlags = CSF0;
-            } else if (profile == "constrained-baseline"_s) {
-                parameters.profileIDC = 66;
-                parameters.constraintsFlags = CSF0 | CSF1;
-            } else if (profile == "main"_s)
-                parameters.profileIDC = 77;
-            else if (profile == "constrained-high"_s) {
-                parameters.profileIDC = 100;
-                parameters.constraintsFlags = CSF4 | CSF5;
-            } else if (profile == "high"_s)
-                parameters.profileIDC = 100;
-            codec = createAVCCodecParametersString(parameters);
-        }
-    } else if (encoding == "h265"_s) {
-        gst_util_set_object_arg(G_OBJECT(payloader.get()), "aggregate-mode", "zero-latency");
-        g_object_set(payloader.get(), "config-interval", -1, nullptr);
-        // FIXME: profile tier level?
-        codec = createHEVCCodecParametersString({ });
-    } else if (encoding == "av1"_s)
-        codec = createAV1CodecParametersString({ });
-    else {
+    auto codec = codecForRTPParameters(codecParameters.get());
+    if (codec.isEmpty()) {
         GST_ERROR("Unsupported outgoing video encoding: %s", encoding.ascii().data());
         return nullptr;
+    }
+
+    if (encoding == "vp8"_s || encoding == "vp9"_s) {
+        if (gstObjectHasProperty(payloader.get(), "picture-id-mode"_s))
+            gst_util_set_object_arg(G_OBJECT(payloader.get()), "picture-id-mode", "15-bit");
+    } else if (encoding == "h264"_s || encoding == "h265"_s) {
+        gst_util_set_object_arg(G_OBJECT(payloader.get()), "aggregate-mode", "zero-latency");
+        g_object_set(payloader.get(), "config-interval", -1, nullptr);
+        if (encoding == "h264"_s)
+            gst_structure_remove_field(codecParameters.get(), "profile-level-id");
     }
 
     // Align MTU with libwebrtc implementation, also helping to reduce packet fragmentation.
