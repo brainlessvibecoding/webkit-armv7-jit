@@ -123,7 +123,7 @@ ExceptionOr<void> RTCRtpTransceiver::stop()
 #if USE(GSTREAMER_WEBRTC)
     // Destroying the sender backend doesn't stop its source, which is part of the pipeline.
     if (!m_sender->isStopped())
-        connection->protectedBackend()->removeTrack(m_sender);
+        connection->removeTrack(m_sender);
 #endif
     m_sender->stop();
     if (m_backend)
