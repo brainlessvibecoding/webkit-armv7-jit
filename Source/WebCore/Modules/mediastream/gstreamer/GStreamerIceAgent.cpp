@@ -160,7 +160,8 @@ static void webkitGstWebRTCIceAgentSetRiceStunServer(WebKitGstIceAgent* agent, S
     if (!iceAgent) [[unlikely]]
         return;
 
-    auto address = makeString(host, ':', port);
+    // The host of a URL already has the brackets, a resolved address doesn't.
+    auto address = URL::isIPv6Address(host) ? makeString('[', host, "]:"_s, port) : makeString(host, ':', port);
     auto addressString = address.ascii();
     GUniquePtr<RiceAddress> stunAddress(rice_address_new_from_string(addressString.data()));
     if (!stunAddress) {
