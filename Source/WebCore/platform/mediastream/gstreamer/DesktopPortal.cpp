@@ -152,7 +152,7 @@ void DesktopPortal::waitResponseSignal(CStringView objectPath, ResponseCallback&
         }), this, nullptr);
 
     while (m_currentResponseCallback)
-        g_main_context_iteration(nullptr, false);
+        g_main_context_iteration(nullptr, true);
 
     g_dbus_connection_signal_unsubscribe(connection, signalId);
 }

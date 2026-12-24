@@ -73,6 +73,10 @@ CaptureSourceOrError GStreamerDisplayCaptureDeviceManager::createDisplayCaptureS
     if (!m_portal)
         return CaptureSourceOrError({ { }, MediaAccessDenialReason::PermissionDenied });
 
+    // The main loop runs while the portal's dialog is open, so another request can come in the meantime.
+    if (m_portal->isWaitingForResponse())
+        return CaptureSourceOrError({ { }, MediaAccessDenialReason::PermissionDenied });
+
     auto session = m_portal->createScreencastSession();
     if (!session)
         return CaptureSourceOrError({ { }, MediaAccessDenialReason::PermissionDenied });

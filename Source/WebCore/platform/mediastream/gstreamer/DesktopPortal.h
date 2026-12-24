@@ -53,6 +53,8 @@ public:
 
     void notifyResponse(GVariant* parameters);
 
+    bool isWaitingForResponse() const { return !!m_currentResponseCallback; }
+
 protected:
     ASCIILiteral m_interfaceName;
     GRefPtr<GDBusProxy> m_proxy;
