@@ -403,7 +403,8 @@ void TextureMapperLayer::collectDamage(TextureMapper& textureMapper, Damage& dam
     const auto& clipBounds = options.textureMapper.clipBounds();
     for (const auto& rect : *m_damageInGlobalCoordinateSpace)
         damage.add(intersection(rect, clipBounds));
-    *m_damageInGlobalCoordinateSpace = Damage(m_state.size);
+    // The global coordinate space is the one of the frame, in device pixels, while the size of the root layer is not.
+    *m_damageInGlobalCoordinateSpace = Damage(clipBounds.size());
 }
 
 void TextureMapperLayer::collectDamageRecursive(TextureMapperPaintOptions& options, Damage& damage)

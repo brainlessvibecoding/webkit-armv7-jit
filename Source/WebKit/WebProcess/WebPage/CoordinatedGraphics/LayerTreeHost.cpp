@@ -84,7 +84,9 @@ LayerTreeHost::LayerTreeHost(WebPage& webPage)
 #if ENABLE(DAMAGE_TRACKING)
         rootLayer.setDamagePropagationEnabled(webPage.corePage()->settings().propagateDamagingInformation());
         if (webPage.corePage()->settings().propagateDamagingInformation()) {
-            m_damageInGlobalCoordinateSpace = std::make_shared<Damage>(m_webPage.size());
+            FloatSize frameSize = m_webPage.size();
+            frameSize.scale(webPage.corePage()->deviceScaleFactor());
+            m_damageInGlobalCoordinateSpace = std::make_shared<Damage>(frameSize);
             rootLayer.setDamageInGlobalCoordinateSpace(m_damageInGlobalCoordinateSpace);
         }
 #endif
