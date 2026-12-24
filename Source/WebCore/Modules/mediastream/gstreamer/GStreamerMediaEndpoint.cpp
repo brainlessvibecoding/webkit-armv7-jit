@@ -703,18 +703,18 @@ void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage, Desc
             continue;
         }
 
-        // The msid of a remote description names the peer's track, it can't match one of our sources. Instead leave
-        // the media which the peer doesn't want to receive alone.
+        // Leave the media alone which we don't send, or which the peer doesn't want to receive.
+        auto direction = getDirectionFromSDPMedia(media);
+        auto receivingDirection = descriptionType == DescriptionType::Local ? GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY : GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY;
+        if (direction == receivingDirection || direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_INACTIVE) {
+            GST_DEBUG_OBJECT(m_pipeline.get(), "Skipping media not used for sending");
+            continue;
+        }
+
+        // The msid of a remote description names the peer's track, it can't match one of our sources.
         CStringView msid;
         if (descriptionType == DescriptionType::Local)
             msid = CStringView::unsafeFromUTF8(gst_sdp_media_get_attribute_val(media, "msid"));
-        else {
-            auto direction = getDirectionFromSDPMedia(media);
-            if (direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY || direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_INACTIVE) {
-                GST_DEBUG_OBJECT(m_pipeline.get(), "Skipping media the peer doesn't receive");
-                continue;
-            }
-        }
 
         GST_DEBUG_OBJECT(m_pipeline.get(), "Looking-up outgoing source with msid %s in %zu unlinked sources", msid.utf8(), m_unlinkedOutgoingSources.size());
         m_unlinkedOutgoingSources.removeFirstMatching([&, msid = String(msid.span())](auto& source) -> bool {
@@ -1209,7 +1209,9 @@ void GStreamerMediaEndpoint::configureSource(RealtimeOutgoingMediaSourceGStreame
     GST_DEBUG_OBJECT(m_pipeline.get(), "Configuring outgoing source %" GST_PTR_FORMAT, source.bin().get());
     source.setInitialParameters(WTF::move(parameters));
 
+    // The source doesn't follow the state of the pipeline until it is linked, it would stop with a not-linked error.
     auto sourceBin = source.bin();
+    gst_element_set_locked_state(sourceBin.get(), TRUE);
     gst_bin_add(GST_BIN_CAST(m_pipeline.get()), sourceBin.get());
 
 #ifndef GST_DISABLE_GST_DEBUG
@@ -1254,8 +1256,13 @@ GRefPtr<GstPad> GStreamerMediaEndpoint::requestPad(const GRefPtr<GstCaps>& allow
     auto kind = webrtcKindFromCaps(caps);
     forEachTransceiver(m_webrtcBin, [&](auto&& transceiver) -> bool {
         GstWebRTCKind transceiverKind;
-        g_object_get(transceiver.get(), "kind", &transceiverKind, nullptr);
+        GstWebRTCRTPTransceiverDirection direction;
+        g_object_get(transceiver.get(), "kind", &transceiverKind, "direction", &direction, nullptr);
         if (transceiverKind != kind)
+            return false;
+
+        // webrtcbin doesn't associate new sink pads with those.
+        if (direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY || direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_INACTIVE)
             return false;
 
         bool isTransceiverAssociated = false;

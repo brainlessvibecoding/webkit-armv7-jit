@@ -259,6 +259,7 @@ void RealtimeOutgoingMediaSourceGStreamer::link()
 
     auto srcPad = adoptGRef(gst_element_get_static_pad(m_bin.get(), "src"));
     gst_pad_link(srcPad.get(), m_webrtcSinkPad.get());
+    gst_element_set_locked_state(m_bin.get(), FALSE);
 }
 
 void RealtimeOutgoingMediaSourceGStreamer::setSinkPad(GRefPtr<GstPad>&& pad)
