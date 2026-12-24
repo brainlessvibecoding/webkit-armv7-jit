@@ -360,7 +360,7 @@ void GStreamerIncomingTrackProcessor::trackReady()
     if (!endPoint || endPoint->isStopped())
         return;
 
-    m_isReady = true;
+    m_isReady.store(true);
     GST_DEBUG_OBJECT(m_bin.get(), "MediaStream %s track %s on pad %" GST_PTR_FORMAT " is ready", m_data.mediaStreamId.utf8().data(), m_data.trackId.utf8().data(), m_pad.get());
     callOnMainThread([endPoint = Ref { *endPoint }, this] {
         if (endPoint->isStopped())

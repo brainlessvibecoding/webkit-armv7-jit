@@ -236,6 +236,7 @@ bool GStreamerMediaEndpoint::initializePipeline()
                 return GST_PAD_PROBE_OK;
 
             uint32_t ssrc = gst_rtp_buffer_get_ssrc(rtpBuffer.mappedData());
+            Locker locker { self->m_incomingDataLock };
             self->m_inputBuffers.add(ssrc, GRefPtr<GstBuffer>(buffer));
             return GST_PAD_PROBE_REMOVE;
         }, self, nullptr);
@@ -263,6 +264,7 @@ bool GStreamerMediaEndpoint::initializePipeline()
         g_object_set(element, "rtx-next-seqnum", FALSE, nullptr);
 
         GST_DEBUG_OBJECT(endPoint->pipeline(), "Creating incoming track processor for SSRC %u", ssrc);
+        Locker locker { endPoint->m_incomingDataLock };
         endPoint->m_trackProcessors.ensure(ssrc, [] {
             return GStreamerIncomingTrackProcessor::create();
         });
@@ -359,8 +361,12 @@ void GStreamerMediaEndpoint::teardownPipeline()
         peerConnectionBackend->tearDown();
     gst_element_set_state(m_pipeline.get(), GST_STATE_NULL);
 
-    m_trackProcessors.clear();
-    m_incomingDataChannels.clear();
+    {
+        Locker locker { m_incomingDataLock };
+        m_trackProcessors.clear();
+        m_incomingDataChannels.clear();
+        m_inputBuffers.clear();
+    }
     m_remoteStreamsById.clear();
     m_webrtcBin = nullptr;
     m_pipeline = nullptr;
@@ -1531,7 +1537,7 @@ void GStreamerMediaEndpoint::getStats(RTCRtpReceiver& receiver, Ref<DeferredProm
         // The incoming source bin is not linked yet, so look for a matching upstream track processor.
         GRefPtr<GstPad> pad;
         const auto& trackId = receiver.track().id();
-        for (auto& processor : m_trackProcessors.values()) {
+        for (auto& processor : readyTrackProcessors()) {
             if (processor->trackId() != trackId)
                 continue;
             pad = processor->pad();
@@ -1668,6 +1674,17 @@ void GStreamerMediaEndpoint::connectIncomingTrack(WebRTCTrackData& data)
     gst_element_set_state(m_pipeline.get(), GST_STATE_PLAYING);
 }
 
+Vector<Ref<GStreamerIncomingTrackProcessor>> GStreamerMediaEndpoint::readyTrackProcessors()
+{
+    Locker locker { m_incomingDataLock };
+    Vector<Ref<GStreamerIncomingTrackProcessor>> processors;
+    for (auto& processor : m_trackProcessors.values()) {
+        if (processor->isReady())
+            processors.append(*processor);
+    }
+    return processors;
+}
+
 void GStreamerMediaEndpoint::connectPad(GstPad* pad)
 {
     auto caps = adoptGRef(gst_pad_get_current_caps(pad));
@@ -1682,7 +1699,15 @@ void GStreamerMediaEndpoint::connectPad(GstPad* pad)
         return;
     }
 
-    auto trackProcessor = m_trackProcessors.get(*ssrc);
+    RefPtr<GStreamerIncomingTrackProcessor> trackProcessor;
+    {
+        Locker locker { m_incomingDataLock };
+        trackProcessor = m_trackProcessors.get(*ssrc);
+    }
+    if (!trackProcessor) {
+        GST_ERROR_OBJECT(m_pipeline.get(), "Missing track processor for SSRC %u", *ssrc);
+        return;
+    }
     trackProcessor->configure(ThreadSafeWeakPtr { *this }, GRefPtr<GstPad>(pad));
 
     auto bin = trackProcessor->bin();
@@ -2144,6 +2169,7 @@ void GStreamerMediaEndpoint::prepareDataChannel(GstWebRTCDataChannel* dataChanne
     GST_DEBUG_OBJECT(m_pipeline.get(), "Setting up data channel %p", channel.get());
     auto channelHandler = makeUniqueRef<GStreamerDataChannelHandler>(WTF::move(channel));
     auto identifier = ObjectIdentifier<GstWebRTCDataChannel>(reinterpret_cast<uintptr_t>(channelHandler->channel()));
+    Locker locker { m_incomingDataLock };
     m_incomingDataChannels.add(identifier, WTF::move(channelHandler));
 }
 
@@ -2153,7 +2179,11 @@ UniqueRef<GStreamerDataChannelHandler> GStreamerMediaEndpoint::findOrCreateIncom
         return makeUniqueRef<GStreamerDataChannelHandler>(WTF::move(dataChannel));
 
     auto identifier = ObjectIdentifier<GstWebRTCDataChannel>(reinterpret_cast<uintptr_t>(dataChannel.get()));
-    auto channelHandler = m_incomingDataChannels.take(identifier);
+    std::unique_ptr<GStreamerDataChannelHandler> channelHandler;
+    {
+        Locker locker { m_incomingDataLock };
+        channelHandler = m_incomingDataChannels.take(identifier);
+    }
     RELEASE_ASSERT(channelHandler);
     return makeUniqueRefFromNonNullUniquePtr(WTF::move(channelHandler));
 }
@@ -2930,7 +2960,11 @@ void GStreamerMediaEndpoint::updatePtDemuxSrcPadCaps(GstElement* ptDemux, GstPad
     if (!ssrc)
         return;
 
-    auto buffer = m_inputBuffers.take(*ssrc);
+    GRefPtr<GstBuffer> buffer;
+    {
+        Locker locker { m_incomingDataLock };
+        buffer = m_inputBuffers.take(*ssrc);
+    }
     if (!buffer)
         return;
 

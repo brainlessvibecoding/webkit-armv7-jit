@@ -34,6 +34,7 @@
 #include <gst/webrtc/webrtc.h>
 #undef GST_USE_UNSTABLE_API
 
+#include <wtf/Lock.h>
 #include <wtf/LoggerHelper.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -215,13 +216,17 @@ private:
 
     UniqueRef<GStreamerDataChannelHandler> findOrCreateIncomingChannelHandler(GRefPtr<GstWebRTCDataChannel>&&);
 
+    // Guards the data shared between the main thread, the webrtcbin thread and the streaming threads.
+    Lock m_incomingDataLock;
+
     using DataChannelHandlerIdentifier = ObjectIdentifier<GstWebRTCDataChannel>;
-    HashMap<DataChannelHandlerIdentifier, UniqueRef<GStreamerDataChannelHandler>> m_incomingDataChannels;
+    HashMap<DataChannelHandlerIdentifier, UniqueRef<GStreamerDataChannelHandler>> m_incomingDataChannels WTF_GUARDED_BY_LOCK(m_incomingDataLock);
 
     RefPtr<UniqueSSRCGenerator> m_ssrcGenerator;
 
     using SSRC = unsigned;
-    HashMap<SSRC, RefPtr<GStreamerIncomingTrackProcessor>> m_trackProcessors;
+    HashMap<SSRC, RefPtr<GStreamerIncomingTrackProcessor>> m_trackProcessors WTF_GUARDED_BY_LOCK(m_incomingDataLock);
+    Vector<Ref<GStreamerIncomingTrackProcessor>> readyTrackProcessors();
 
     Vector<String> m_pendingIncomingMediaStreamIDs;
 
@@ -245,7 +250,7 @@ private:
     void updatePtDemuxSrcPadCaps(GstElement*, GstPad*);
 
     // This stores only the first received buffer for each SSRC.
-    HashMap<uint32_t, GRefPtr<GstBuffer>> m_inputBuffers;
+    HashMap<uint32_t, GRefPtr<GstBuffer>> m_inputBuffers WTF_GUARDED_BY_LOCK(m_incomingDataLock);
 
     RTPHeaderExtensionMapping m_rtpHeaderExtensions;
 };

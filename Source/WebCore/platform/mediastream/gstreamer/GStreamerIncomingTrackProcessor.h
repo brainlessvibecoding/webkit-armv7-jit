@@ -23,12 +23,13 @@
 #include "GStreamerMediaEndpoint.h"
 #include "GStreamerWebRTCCommon.h"
 #include "GUniquePtrGStreamer.h"
-#include <wtf/RefCounted.h>
+#include <wtf/Atomics.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace WebCore {
 
-class GStreamerIncomingTrackProcessor : public RefCounted<GStreamerIncomingTrackProcessor> {
+class GStreamerIncomingTrackProcessor : public ThreadSafeRefCounted<GStreamerIncomingTrackProcessor> {
     WTF_MAKE_TZONE_ALLOCATED(GStreamerIncomingTrackProcessor);
 
 public:
@@ -46,7 +47,7 @@ public:
     const GstStructure* stats();
 
     bool isDecoding() const { return m_isDecoding; }
-    bool isReady() const { return m_isReady; }
+    bool isReady() const { return m_isReady.load(); }
     const String& trackId() const { return m_data.trackId; }
 
 private:
@@ -77,7 +78,7 @@ private:
     uint64_t m_decodedKeyFrames { 0 };
     GRefPtr<GstElement> m_sink;
     GUniquePtr<GstStructure> m_stats;
-    bool m_isReady { false };
+    Atomic<bool> m_isReady { false };
 
     // https://www.w3.org/TR/webrtc-stats/#dom-rtcinboundrtpstreamstats-totaldecodetime
     MediaTime m_totalVideoDecodeTime { MediaTime::zeroTime() };
