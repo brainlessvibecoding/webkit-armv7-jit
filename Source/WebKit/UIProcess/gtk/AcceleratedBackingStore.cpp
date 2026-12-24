@@ -755,7 +755,8 @@ void AcceleratedBackingStore::realize()
 
 void AcceleratedBackingStore::unrealize()
 {
-    m_committedBuffer = nullptr;
+    if (auto buffer = std::exchange(m_committedBuffer, nullptr))
+        buffer->release();
 
     if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
         gdk_gl_context_clear_current();
