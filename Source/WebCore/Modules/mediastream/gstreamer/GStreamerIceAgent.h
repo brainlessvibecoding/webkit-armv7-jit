@@ -123,6 +123,9 @@ WebCore::RiceGatherResult webkitGstWebRTCIceAgentGatherSocketAddresses(WebKitGst
 
 GstWebRTCICETransport *webkitGstWebRTCIceAgentCreateTransport(WebKitGstIceAgent*, GThreadSafeWeakPtr<WebKitGstIceStream>&&, WebCore::RTCIceComponent);
 
+// To hold from before a transmit is taken from the agent until it is sent. TLS records for a TURN server are numbered,
+// and the server closes the connection when they arrive in another order.
+Lock& webkitGstWebRTCIceAgentTransmitLock(WebKitGstIceAgent*);
 void webkitGstWebRTCIceAgentSend(WebKitGstIceAgent*, unsigned, WebCore::RTCIceProtocol, String&& from, String&& to, WebCore::SharedMemory::Handle&&);
 
 void webkitGstWebRTCIceAgentWakeup(WebKitGstIceAgent*);

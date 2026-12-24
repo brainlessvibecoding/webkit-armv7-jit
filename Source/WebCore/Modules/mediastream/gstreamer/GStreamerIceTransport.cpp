@@ -106,8 +106,9 @@ static GstFlowReturn iceTransportHandleSample(WebKitGstIceTransport* self, GstAp
     RiceTransmit transmit;
     rice_transmit_init(&transmit);
 
-    auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
     auto spanData = bufferData.mutableSpan();
+    Locker transmitLocker { webkitGstWebRTCIceAgentTransmitLock(agent.get()) };
+    auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
     if (rice_component_send(component.get(), spanData.data(), spanData.size_bytes(), now.nanoseconds(), &transmit) != RICE_ERROR_SUCCESS) {
         GST_WARNING_OBJECT(self, "Failed to send data, dropping the packet");
         rice_transmit_clear(&transmit);

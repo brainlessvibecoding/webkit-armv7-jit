@@ -27,6 +27,7 @@
 #include <cmath>
 #include <gst/gst.h>
 #include <rice-proto.h>
+#include <wtf/Lock.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
@@ -115,6 +116,7 @@ static gboolean agentSourcePrepare(GSource* base, gint* timeout)
 
         RiceTransmit transmit;
         rice_transmit_init(&transmit);
+        Locker transmitLocker { webkitGstWebRTCIceAgentTransmitLock(iceAgent.get()) };
         rice_agent_poll_transmit(agent.get(), now.nanoseconds(), &transmit);
         if (transmit.from && transmit.to) {
             auto from = riceAddressToString(transmit.from);

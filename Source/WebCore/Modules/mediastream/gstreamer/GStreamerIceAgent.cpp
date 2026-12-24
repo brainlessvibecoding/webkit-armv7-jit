@@ -96,6 +96,8 @@ typedef struct _WebKitGstIceAgentPrivate {
     RefPtr<SocketProvider> socketProvider;
     GRefPtr<RiceAgent> agent;
 
+    Lock transmitLock;
+
     Lock streamsLock;
     StreamHashMap streams WTF_GUARDED_BY_LOCK(streamsLock);
 
@@ -862,6 +864,11 @@ GstWebRTCICETransport* webkitGstWebRTCIceAgentCreateTransport(WebKitGstIceAgent*
     };
     auto isController = webkitGstWebRTCIceAgentGetIsController(GST_WEBRTC_ICE(agent));
     return GST_WEBRTC_ICE_TRANSPORT(webkitGstWebRTCCreateIceTransport(agent, WTF::move(stream), gstComponent, isController));
+}
+
+Lock& webkitGstWebRTCIceAgentTransmitLock(WebKitGstIceAgent* agent)
+{
+    return agent->priv->transmitLock;
 }
 
 void webkitGstWebRTCIceAgentSend(WebKitGstIceAgent* agent, unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, SharedMemory::Handle&& data)
