@@ -25,6 +25,7 @@
 #include "GStreamerCaptureDeviceManager.h"
 #include "GStreamerVideoCaptureSource.h"
 #include "MockRealtimeMediaSourceCenter.h"
+#include <poll.h>
 #include <wtf/Scope.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/unix/UnixFileDescriptor.h>
@@ -40,6 +41,12 @@ class PipeWireRemote final : public ThreadSafeRefCounted<PipeWireRemote> {
 public:
     static Ref<PipeWireRemote> create(int fd) { return adoptRef(*new PipeWireRemote(fd)); }
     int fd() const { return m_fd.value(); }
+
+    bool isConnected() const
+    {
+        struct pollfd pollDescriptor = { m_fd.value(), POLLIN, 0 };
+        return poll(&pollDescriptor, 1, 0) >= 0 && !(pollDescriptor.revents & (POLLHUP | POLLERR | POLLNVAL));
+    }
 
 private:
     explicit PipeWireRemote(int fd)
@@ -121,10 +128,10 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
     }
 
     // Every getUserMedia() and enumerateDevices() call ends up here, and the portal raises a dialog
-    // for each request it is sent, so the remote is opened once and kept. Without a device its connection may be lost,
-    // or the access may have been taken away: ask again.
+    // for each request it is sent, so the remote is opened once and kept, until PipeWire goes away or the remote has no
+    // camera any more. The device provider would wait forever on a lost connection that a source still uses.
     if (m_pipewireRemote) {
-        if (provisionDevices(m_pipewireRemote.get())) {
+        if (m_pipewireRemote->isConnected() && provisionDevices(m_pipewireRemote.get())) {
             callback();
             return;
         }

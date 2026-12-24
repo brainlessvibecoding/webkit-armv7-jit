@@ -236,6 +236,8 @@ void GStreamerCapturer::setupPipeline()
     if (m_pipeline) {
         unregisterPipeline(m_pipeline);
         disconnectSimpleBusMessageCallback(pipeline());
+        if (m_sink)
+            gst_bin_remove(GST_BIN_CAST(m_pipeline.get()), m_sink.get());
     }
 
     m_pipeline = makeElement("pipeline"_s);
