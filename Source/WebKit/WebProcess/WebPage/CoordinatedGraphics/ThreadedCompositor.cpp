@@ -193,6 +193,10 @@ void ThreadedCompositor::resume()
 void ThreadedCompositor::releaseBackingStores()
 {
     ASSERT(RunLoop::isMain());
+    {
+        Locker locker { m_state.lock };
+        m_state.releasedTiles = ReleasedTiles::Yes;
+    }
     m_workQueue->dispatchSync([this] {
         if (!m_context || !m_context->makeContextCurrent())
             return;
@@ -369,6 +373,7 @@ void ThreadedCompositor::renderLayerTree()
 
     OptionSet<CompositionReason> reasons;
     bool shouldNotifiyDidComposite = false;
+    bool shouldSkipFrame = false;
     {
         Locker locker { m_state.lock };
 
@@ -386,8 +391,22 @@ void ThreadedCompositor::renderLayerTree()
                 shouldNotifiyDidComposite = !!m_state.didCompositeRenderingUpdateFunction;
         }
 
+        if (m_state.releasedTiles == ReleasedTiles::RepaintRequested && reasons.contains(CompositionReason::RenderingUpdate))
+            m_state.releasedTiles = ReleasedTiles::No;
+        shouldSkipFrame = m_state.releasedTiles != ReleasedTiles::No;
+
         ASSERT(m_state.state == State::Scheduled);
         m_state.state = State::InProgress;
+    }
+
+    if (shouldSkipFrame) {
+        // A rendering update from before the tiles were released still has to complete, the main thread waits for it.
+        if (shouldNotifiyDidComposite) {
+            m_didCompositeRunLoopObserver->schedule(&RunLoop::mainSingleton());
+            RunLoop::mainSingleton().wakeUp();
+        }
+        frameComplete();
+        return;
     }
 
     if (!m_context || !m_context->makeContextCurrent())
@@ -447,6 +466,8 @@ void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&&
     m_state.reasons.add(CompositionReason::RenderingUpdate);
     ASSERT(!m_state.didCompositeRenderingUpdateFunction);
     m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
+    if (m_state.releasedTiles == ReleasedTiles::Yes)
+        m_state.releasedTiles = ReleasedTiles::RepaintRequested;
     if (m_sceneState->pendingTiles())
         m_state.isWaitingForTiles = true;
     scheduleUpdateLocked();

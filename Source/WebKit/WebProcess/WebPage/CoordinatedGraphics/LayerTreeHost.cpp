@@ -335,6 +335,10 @@ void LayerTreeHost::ensureDrawing()
 void LayerTreeHost::sizeDidChange()
 {
     m_pendingResize = true;
+    // Painting now would bring back the tiles that were released when the page was hidden.
+    if (m_isSuspended)
+        return;
+
     if (m_isWaitingForRenderer)
         scheduleRenderingUpdate();
     else
@@ -365,6 +369,8 @@ void LayerTreeHost::releaseMemory(WTF::Critical critical)
 void LayerTreeHost::pauseRendering()
 {
     m_isSuspended = true;
+    // First of all, so that no frame of an animation or a video is rendered without the tiles.
+    m_compositor->suspend();
     // A hidden page is painted again in full when it is shown, so its tiles are of no use meanwhile: release
     // them, which gives most of the page's memory back.
     m_sceneState->releaseBackingStores();
@@ -372,7 +378,6 @@ void LayerTreeHost::pauseRendering()
     // So does everything Skia keeps for painting them again: atlases and buffers included, since they are rebuilt
     // for the full repaint anyway.
     m_skiaPaintingEngine->releaseUnusedResources(WTF::Critical::Yes);
-    m_compositor->suspend();
 }
 
 void LayerTreeHost::resumeRendering()
@@ -383,6 +388,8 @@ void LayerTreeHost::resumeRendering()
         setNeedsDisplayOnLayerTree(*m_rootCompositingLayer);
     if (m_overlayCompositingLayer)
         setNeedsDisplayOnLayerTree(*m_overlayCompositingLayer);
+    // The compositor doesn't render anything until this update.
+    m_compositionRequired = true;
     scheduleRenderingUpdate();
 }
 

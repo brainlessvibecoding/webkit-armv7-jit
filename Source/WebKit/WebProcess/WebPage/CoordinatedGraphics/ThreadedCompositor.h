@@ -134,11 +134,15 @@ private:
     };
     static ASCIILiteral stateToString(State);
 
+    // Since the tiles were released there is nothing to render until the first rendering update with new ones.
+    enum class ReleasedTiles : uint8_t { No, Yes, RepaintRequested };
+
     struct {
         mutable Lock lock;
         State state WTF_GUARDED_BY_LOCK(lock) { State::Idle };
         bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
         bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
+        ReleasedTiles releasedTiles WTF_GUARDED_BY_LOCK(lock) { ReleasedTiles::No };
         OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
         Function<void()> didCompositeRenderingUpdateFunction WTF_GUARDED_BY_LOCK(lock);
     } m_state;
