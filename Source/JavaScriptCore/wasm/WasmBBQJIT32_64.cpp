@@ -2823,22 +2823,18 @@ void BBQJIT::emitCatchTableImpl(ControlData& entryData, ControlType::TryTableTar
     emitCatchPrologue();
 
     auto& targetControl = m_parser->resolveControlRef(target.target).controlData;
-    if (target.type == CatchKind::CatchRef || target.type == CatchKind::CatchAllRef) {
-        if (targetControl.targetLocations().last().isGPR())
-            m_jit.move(GPRInfo::returnValueGPR, targetControl.targetLocations().last().asGPR());
-        else if (targetControl.targetLocations().last().isGPR2()) {
-            m_jit.move(GPRInfo::returnValueGPR, targetControl.targetLocations().last().asGPRlo());
-            m_jit.move(GPRInfo::returnValueGPR2, targetControl.targetLocations().last().asGPRhi());
-        } else
-            m_jit.storePtr(GPRInfo::returnValueGPR, targetControl.targetLocations().last().asAddress());
-    }
+    // The target locations can be any registers but the scratch ones, the registers with the exception included. So
+    // take the payload out of the exception first, and keep it in a scratch register.
+    GPRReg bufferGPR = wasmScratchGPR;
+    if (target.type == CatchKind::Catch || target.type == CatchKind::CatchRef)
+        m_jit.loadPtr(Address(GPRInfo::returnValueGPR, JSWebAssemblyException::offsetOfPayload() + JSWebAssemblyException::Payload::offsetOfStorage()), bufferGPR);
+
+    if (target.type == CatchKind::CatchRef || target.type == CatchKind::CatchAllRef)
+        emitMove(TypeKind::Exnref, Location::fromGPR2(GPRInfo::returnValueGPR2, GPRInfo::returnValueGPR), targetControl.targetLocations().last());
 
     if (target.type == CatchKind::Catch || target.type == CatchKind::CatchRef) {
         auto signature = target.exceptionSignature->template as<FunctionSignature>();
         if (signature->argumentCount()) {
-            ScratchScope<1, 0> scratches(*this);
-            GPRReg bufferGPR = scratches.gpr(0);
-            m_jit.loadPtr(Address(GPRInfo::returnValueGPR, JSWebAssemblyException::offsetOfPayload() + JSWebAssemblyException::Payload::offsetOfStorage()), bufferGPR);
             unsigned offset = 0;
             for (unsigned i = 0; i < signature->argumentCount(); ++i) {
                 Type type = signature->argumentType(i);
@@ -2874,8 +2870,9 @@ void BBQJIT::emitCatchTableImpl(ControlData& entryData, ControlType::TryTableTar
                     if (slot.isGPR2())
                         m_jit.loadPair32(Address(bufferGPR, JSWebAssemblyException::Payload::Storage::offsetOfData() + offset * sizeof(uint64_t)), slot.asGPRlo(), slot.asGPRhi());
                     else {
-                        m_jit.loadPair32(Address(bufferGPR, JSWebAssemblyException::Payload::Storage::offsetOfData() + offset * sizeof(uint64_t)), wasmScratchGPR, wasmScratchGPR2);
-                        m_jit.storePair32(wasmScratchGPR, wasmScratchGPR2, slot.asAddress());
+                        Address source(bufferGPR, JSWebAssemblyException::Payload::Storage::offsetOfData() + offset * sizeof(uint64_t));
+                        m_jit.transfer32(source, slot.asAddress());
+                        m_jit.transfer32(source.withOffset(4), slot.asAddress().withOffset(4));
                     }
                     break;
                 case TypeKind::F32:
