@@ -377,6 +377,11 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
 {
     MESSAGE_CHECK_COMPLETION(isValidStreamId(streamId), completionHandler({ }));
 
+    if (getSocketsForStream(streamId)) {
+        completionHandler({ });
+        return;
+    }
+
     HashMap<std::pair<String, RTCIceProtocol>, String> gatheredAddresses;
     Vector<std::pair<String, RTCIceProtocol>> turnAddresses;
 

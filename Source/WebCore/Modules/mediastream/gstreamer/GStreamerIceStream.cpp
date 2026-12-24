@@ -151,16 +151,22 @@ void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream* ice
 static gboolean webkitGstWebRTCIceStreamGatherCandidates(GstWebRTCICEStream* ice)
 {
     auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(ice);
+    if (stream->priv->gatheringStarted) {
+        GST_DEBUG_OBJECT(ice, "Candidates were already gathered");
+        return TRUE;
+    }
+
+    auto agent = stream->priv->agent.get();
+    if (!agent)
+        return FALSE;
+
+    stream->priv->gatheringStarted = true;
 
     if (auto transport = stream->priv->rtpTransport.get())
         gst_webrtc_ice_transport_gathering_state_change(transport.get(), GST_WEBRTC_ICE_GATHERING_STATE_GATHERING);
 
     if (auto transport = stream->priv->rtcpTransport.get())
         gst_webrtc_ice_transport_gathering_state_change(transport.get(), GST_WEBRTC_ICE_GATHERING_STATE_GATHERING);
-
-    auto agent = stream->priv->agent.get();
-    if (!agent)
-        return FALSE;
 
     auto gatherResult = webkitGstWebRTCIceAgentGatherSocketAddresses(agent.get(), ice->stream_id);
 
