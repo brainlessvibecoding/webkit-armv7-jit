@@ -45,6 +45,30 @@ void CoordinatedBackingStoreTile::addUpdate(Update&& update)
     m_updates.append(WTF::move(update));
 }
 
+void CoordinatedBackingStoreTile::ensureTexture(const IntSize& size, const CoordinatedTileBuffer& buffer)
+{
+    OptionSet<BitmapTexture::Flags> flags;
+    if (buffer.supportsAlpha())
+        flags.add(BitmapTexture::Flags::SupportsAlpha);
+
+#if USE(SKIA) && USE(GBM)
+    if (SkiaPaintingEngine::shouldUseLinearTileTextures()) {
+        flags.add(BitmapTexture::Flags::BackedByDMABuf);
+        flags.add(BitmapTexture::Flags::ForceLinearBuffer);
+    } else if (SkiaPaintingEngine::shouldUseVivanteSuperTiledTileTextures()) {
+        flags.add(BitmapTexture::Flags::BackedByDMABuf);
+        flags.add(BitmapTexture::Flags::ForceVivanteSuperTiledBuffer);
+    }
+#endif
+
+    WTFBeginSignpost(this, AcquireTexture);
+    if (!m_texture)
+        m_texture = BitmapTexturePool::forCurrentThread().acquireTexture(size, flags);
+    else if (buffer.supportsAlpha() == m_texture->isOpaque())
+        m_texture->reset(size, flags);
+    WTFEndSignpost(this, AcquireTexture);
+}
+
 void CoordinatedBackingStoreTile::processPendingUpdates()
 {
     auto updates = WTF::move(m_updates);
@@ -61,27 +85,10 @@ void CoordinatedBackingStoreTile::processPendingUpdates()
         FloatRect unscaledTileRect(update.tileRect);
         unscaledTileRect.scale(1. / m_scale);
 
-        OptionSet<BitmapTexture::Flags> flags { };
-        if (update.buffer->supportsAlpha())
-            flags.add(BitmapTexture::Flags::SupportsAlpha);
-
-#if USE(SKIA) && USE(GBM)
-        if (SkiaPaintingEngine::shouldUseLinearTileTextures()) {
-            flags.add(BitmapTexture::Flags::BackedByDMABuf);
-            flags.add(BitmapTexture::Flags::ForceLinearBuffer);
-        } else if (SkiaPaintingEngine::shouldUseVivanteSuperTiledTileTextures()) {
-            flags.add(BitmapTexture::Flags::BackedByDMABuf);
-            flags.add(BitmapTexture::Flags::ForceVivanteSuperTiledBuffer);
-        }
-#endif
-
-        WTFBeginSignpost(this, AcquireTexture);
-        if (!m_texture || unscaledTileRect != m_rect) {
+        if (unscaledTileRect != m_rect) {
             m_rect = unscaledTileRect;
-            m_texture = BitmapTexturePool::forCurrentThread().acquireTexture(update.tileRect.size(), flags);
-        } else if (update.buffer->supportsAlpha() == m_texture->isOpaque())
-            m_texture->reset(update.tileRect.size(), flags);
-        WTFEndSignpost(this, AcquireTexture);
+            m_texture = nullptr;
+        }
 
         update.buffer->waitUntilPaintingComplete();
 
@@ -94,15 +101,22 @@ void CoordinatedBackingStoreTile::processPendingUpdates()
             // Fast path: whole tile content changed -- take ownership of the incoming texture, replacing the existing tile buffer (avoiding texture copies).
             if (update.sourceRect.size() == update.tileRect.size()) {
                 ASSERT(update.sourceRect.location().isZero());
-                m_texture->swapTexture(buffer.texture());
-            } else
+                if (m_texture)
+                    m_texture->swapTexture(buffer.texture());
+                else
+                    m_texture = &buffer.texture();
+            } else {
+                ensureTexture(update.tileRect.size(), buffer);
                 m_texture->copyFromExternalTexture(buffer.texture().id(), update.sourceRect, toIntSize(update.bufferOffset));
+            }
 
             WTFEndSignpost(this, CopyTextureGPUToGPU);
             WTFEndSignpost(this, CoordinatedSwapBuffer);
             continue;
         }
 #endif
+
+        ensureTexture(update.tileRect.size(), update.buffer.get());
 
         WTFBeginSignpost(this, CopyTextureCPUToGPU);
         ASSERT(!update.buffer->isBackedByOpenGL());
