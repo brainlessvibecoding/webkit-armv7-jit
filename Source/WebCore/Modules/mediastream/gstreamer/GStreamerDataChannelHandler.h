@@ -22,6 +22,7 @@
 #if USE(GSTREAMER_WEBRTC)
 
 #include "GRefPtrGStreamer.h"
+#include "GStreamerWebRTCUtils.h"
 #include "GUniquePtrGStreamer.h"
 #include "RTCDataChannelHandler.h"
 #include "RTCDataChannelState.h"
@@ -88,7 +89,8 @@ private:
 
     String m_channelId;
 
-    Vector<unsigned long, 6> m_signalHandlers;
+    using SignalTarget = GStreamerSignalTarget<GStreamerDataChannelHandler>;
+    const Ref<SignalTarget> m_signalTarget;
 };
 
 } // namespace WebCore

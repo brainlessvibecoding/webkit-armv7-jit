@@ -50,6 +50,7 @@ static inline RTCSctpTransportState toRTCSctpTransportState(GstWebRTCSCTPTranspo
 
 GStreamerSctpTransportBackend::GStreamerSctpTransportBackend(GRefPtr<GstWebRTCSCTPTransport>&& transport)
     : m_backend(WTF::move(transport))
+    , m_signalTarget(SignalTarget::create(*this))
 {
     static std::once_flag debugRegisteredFlag;
     std::call_once(debugRegisteredFlag, [] {
@@ -61,6 +62,7 @@ GStreamerSctpTransportBackend::GStreamerSctpTransportBackend(GRefPtr<GstWebRTCSC
 GStreamerSctpTransportBackend::~GStreamerSctpTransportBackend()
 {
     unregisterClient();
+    m_signalTarget->clear();
 }
 
 UniqueRef<RTCDtlsTransportBackend> GStreamerSctpTransportBackend::dtlsTransportBackend()
@@ -74,29 +76,31 @@ void GStreamerSctpTransportBackend::registerClient(RTCSctpTransportBackendClient
 {
     ASSERT(!m_client);
     m_client = client;
-    g_signal_connect_swapped(m_backend.get(), "notify::state", G_CALLBACK(+[](GStreamerSctpTransportBackend* backend) {
-        backend->stateChanged();
-    }), this);
+    m_signalTarget->connect(m_backend.get(), "notify::state", G_CALLBACK(+[](GstWebRTCSCTPTransport*, GParamSpec*, SignalTarget* target) {
+        target->withTarget([](auto& backend) {
+            backend.stateChanged();
+        });
+    }));
 }
 
 void GStreamerSctpTransportBackend::unregisterClient()
 {
-    g_signal_handlers_disconnect_by_data(m_backend.get(), this);
+    m_signalTarget->disconnect(m_backend.get());
     m_client.clear();
 }
 
 void GStreamerSctpTransportBackend::stateChanged()
 {
-    if (!m_client)
-        return;
-
     GstWebRTCSCTPTransportState transportState;
     guint16 maxChannels;
     uint64_t maxMessageSize;
     g_object_get(m_backend.get(), "state", &transportState, "max-message-size", &maxMessageSize, "max-channels", &maxChannels, nullptr);
     GST_DEBUG("Notifying SCTP transport state, max-message-size: %" G_GUINT64_FORMAT " max-channels: %" G_GUINT16_FORMAT, maxMessageSize, maxChannels);
-    callOnMainThread([weakClient = m_client, transportState, maxChannels, maxMessageSize] {
-        if (RefPtr client = weakClient.get())
+    callOnMainThread([target = m_signalTarget, transportState, maxChannels, maxMessageSize] {
+        auto* backend = target->target();
+        if (!backend)
+            return;
+        if (RefPtr client = backend->m_client.get())
             client->onStateChanged(toRTCSctpTransportState(transportState), maxMessageSize, maxChannels);
     });
 }

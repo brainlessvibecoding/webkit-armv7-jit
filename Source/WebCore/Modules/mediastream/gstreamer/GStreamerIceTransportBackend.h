@@ -22,6 +22,7 @@
 #if ENABLE(WEB_RTC) && USE(GSTREAMER_WEBRTC)
 
 #include "GRefPtrGStreamer.h"
+#include "GStreamerWebRTCUtils.h"
 #include "RTCIceTransportBackend.h"
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakPtr.h>
@@ -54,11 +55,18 @@ private:
     void stateChanged() const;
     void gatheringStateChanged() const;
     void iceTransportChanged();
-    void selectedCandidatePairChanged();
+#if GST_CHECK_VERSION(1, 27, 0)
+    void selectedCandidatePairChanged(const GstWebRTCICECandidatePair&);
+#endif
+    void notifyInitialState();
 
     GRefPtr<GstWebRTCDTLSTransport> m_backend;
     GRefPtr<GstWebRTCICETransport> m_iceTransport;
     WeakPtr<RTCIceTransportBackendClient> m_client;
+    bool m_isRegistered { false };
+
+    using SignalTarget = GStreamerSignalTarget<GStreamerIceTransportBackend>;
+    const Ref<SignalTarget> m_signalTarget;
 };
 
 } // namespace WebCore

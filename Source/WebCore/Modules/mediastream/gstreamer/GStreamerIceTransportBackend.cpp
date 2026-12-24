@@ -39,6 +39,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(GStreamerIceTransportBackend);
 
 GStreamerIceTransportBackend::GStreamerIceTransportBackend(GRefPtr<GstWebRTCDTLSTransport>&& transport)
     : m_backend(WTF::move(transport))
+    , m_signalTarget(SignalTarget::create(*this))
 {
     ASSERT(m_backend);
 
@@ -47,23 +48,28 @@ GStreamerIceTransportBackend::GStreamerIceTransportBackend(GRefPtr<GstWebRTCDTLS
         GST_DEBUG_CATEGORY_INIT(webkit_webrtc_ice_transport_debug, "webkitwebrtcice", 0, "WebKit WebRTC ICE Transport");
     });
 
-    iceTransportChanged();
-    g_signal_connect_swapped(m_backend.get(), "notify::transport", G_CALLBACK(+[](GStreamerIceTransportBackend* backend) {
-        backend->iceTransportChanged();
-    }), this);
+    m_signalTarget->withTarget([](auto& backend) {
+        backend.iceTransportChanged();
+    });
+    m_signalTarget->connect(m_backend.get(), "notify::transport", G_CALLBACK(+[](GstWebRTCDTLSTransport*, GParamSpec*, SignalTarget* target) {
+        target->withTarget([](auto& backend) {
+            backend.iceTransportChanged();
+        });
+    }));
 }
 
 GStreamerIceTransportBackend::~GStreamerIceTransportBackend()
 {
+    m_signalTarget->clear();
     if (G_IS_OBJECT(m_iceTransport.get()))
-        g_signal_handlers_disconnect_by_data(m_iceTransport.get(), this);
-    g_signal_handlers_disconnect_by_data(m_backend.get(), this);
+        m_signalTarget->disconnect(m_iceTransport.get());
+    m_signalTarget->disconnect(m_backend.get());
 }
 
 void GStreamerIceTransportBackend::iceTransportChanged()
 {
     if (G_IS_OBJECT(m_iceTransport.get()))
-        g_signal_handlers_disconnect_by_data(m_iceTransport.get(), this);
+        m_signalTarget->disconnect(m_iceTransport.get());
 
     g_object_get(m_backend.get(), "transport", &m_iceTransport.outPtr(), nullptr);
 
@@ -74,15 +80,28 @@ void GStreamerIceTransportBackend::iceTransportChanged()
     if (gstObjectHasProperty(GST_OBJECT_CAST(m_iceTransport.get()), "send-buffer-size"_s))
         g_object_set(m_iceTransport.get(), "send-buffer-size", 262144, nullptr);
 
-    g_signal_connect_swapped(m_iceTransport.get(), "notify::state", G_CALLBACK(+[](GStreamerIceTransportBackend* backend) {
-        backend->stateChanged();
-    }), this);
-    g_signal_connect_swapped(m_iceTransport.get(), "notify::gathering-state", G_CALLBACK(+[](GStreamerIceTransportBackend* backend) {
-        backend->gatheringStateChanged();
-    }), this);
-    g_signal_connect_swapped(m_iceTransport.get(), "on-selected-candidate-pair-change", G_CALLBACK(+[](GStreamerIceTransportBackend* backend) {
-        backend->selectedCandidatePairChanged();
-    }), this);
+    m_signalTarget->connect(m_iceTransport.get(), "notify::state", G_CALLBACK(+[](GstWebRTCICETransport*, GParamSpec*, SignalTarget* target) {
+        target->withTarget([](auto& backend) {
+            backend.stateChanged();
+        });
+    }));
+    m_signalTarget->connect(m_iceTransport.get(), "notify::gathering-state", G_CALLBACK(+[](GstWebRTCICETransport*, GParamSpec*, SignalTarget* target) {
+        target->withTarget([](auto& backend) {
+            backend.gatheringStateChanged();
+        });
+    }));
+    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/8484
+#if GST_CHECK_VERSION(1, 27, 0)
+    m_signalTarget->connect(m_iceTransport.get(), "on-selected-candidate-pair-change", G_CALLBACK(+[](GstWebRTCICETransport* transport, SignalTarget* target) {
+        // The agent of libnice can emit its queued signals in there.
+        GUniquePtr<GstWebRTCICECandidatePair> selectedPair(gst_webrtc_ice_transport_get_selected_candidate_pair(transport));
+        if (!selectedPair)
+            return;
+        target->withTarget([&](auto& backend) {
+            backend.selectedCandidatePairChanged(*selectedPair);
+        });
+    }));
+#endif
 }
 
 void GStreamerIceTransportBackend::registerClient(RTCIceTransportBackendClient& client)
@@ -90,25 +109,36 @@ void GStreamerIceTransportBackend::registerClient(RTCIceTransportBackendClient& 
     ASSERT(!m_client);
     m_client = client;
 
+    m_signalTarget->withTarget([](auto& backend) {
+        backend.notifyInitialState();
+    });
+}
+
+void GStreamerIceTransportBackend::notifyInitialState()
+{
+    // Changes from here on come after the state that is posted here.
+    m_isRegistered = true;
+
     GstWebRTCICEConnectionState transportState;
     GstWebRTCICEGatheringState gatheringState;
     g_object_get(m_iceTransport.get(), "state", &transportState, "gathering-state", &gatheringState, nullptr);
 
-    callOnMainThread([weakThis = WeakPtr { *this }, transportState, gatheringState] {
-        if (!weakThis || !weakThis->m_client)
+    callOnMainThread([target = m_signalTarget, transportState, gatheringState] {
+        auto* backend = target->target();
+        if (!backend || !backend->m_client)
             return;
 
 #ifndef GST_DISABLE_GST_DEBUG
         auto desc = GMallocString::unsafeAdoptFromUTF8(g_enum_to_string(GST_TYPE_WEBRTC_ICE_CONNECTION_STATE, transportState));
-        GST_DEBUG_OBJECT(weakThis->m_backend.get(), "Initial ICE transport state: %s", desc.utf8());
+        GST_DEBUG_OBJECT(backend->m_backend.get(), "Initial ICE transport state: %s", desc.utf8());
 #endif
 
         // We start observing a bit late and might miss the checking state. Synthesize it as needed.
         if (transportState > GST_WEBRTC_ICE_CONNECTION_STATE_CHECKING && transportState != GST_WEBRTC_ICE_CONNECTION_STATE_CLOSED)
-            weakThis->m_client->onStateChanged(RTCIceTransportState::Checking);
+            backend->m_client->onStateChanged(RTCIceTransportState::Checking);
 
-        weakThis->m_client->onStateChanged(toRTCIceTransportState(transportState));
-        weakThis->m_client->onGatheringStateChanged(toRTCIceGatheringState(gatheringState));
+        backend->m_client->onStateChanged(toRTCIceTransportState(transportState));
+        backend->m_client->onGatheringStateChanged(toRTCIceGatheringState(gatheringState));
     });
 }
 
@@ -120,7 +150,7 @@ void GStreamerIceTransportBackend::unregisterClient()
 
 void GStreamerIceTransportBackend::stateChanged() const
 {
-    if (!m_client)
+    if (!m_isRegistered)
         return;
 
     GstWebRTCICEConnectionState transportState;
@@ -131,24 +161,26 @@ void GStreamerIceTransportBackend::stateChanged() const
     GST_DEBUG_OBJECT(m_backend.get(), "ICE transport state changed to %s", desc.utf8());
 #endif
 
-    callOnMainThread([weakThis = WeakPtr { *this }, transportState] {
-        if (!weakThis || !weakThis->m_client)
+    callOnMainThread([target = m_signalTarget, transportState] {
+        auto* backend = target->target();
+        if (!backend || !backend->m_client)
             return;
-        weakThis->m_client->onStateChanged(toRTCIceTransportState(transportState));
+        backend->m_client->onStateChanged(toRTCIceTransportState(transportState));
     });
 }
 
 void GStreamerIceTransportBackend::gatheringStateChanged() const
 {
-    if (!m_client)
+    if (!m_isRegistered)
         return;
 
     GstWebRTCICEGatheringState gatheringState;
     g_object_get(m_iceTransport.get(), "gathering-state", &gatheringState, nullptr);
-    callOnMainThread([weakThis = WeakPtr { *this }, gatheringState] {
-        if (!weakThis || !weakThis->m_client)
+    callOnMainThread([target = m_signalTarget, gatheringState] {
+        auto* backend = target->target();
+        if (!backend || !backend->m_client)
             return;
-        weakThis->m_client->onGatheringStateChanged(toRTCIceGatheringState(gatheringState));
+        backend->m_client->onGatheringStateChanged(toRTCIceGatheringState(gatheringState));
     });
 }
 
@@ -197,25 +229,19 @@ static Ref<RTCIceCandidate> candidateFromGstWebRTC(const GstWebRTCICECandidate* 
     auto candidateString = String::fromUTF8(candidate->candidate);
     return RTCIceCandidate::create(candidateString, sdpMid, WTF::move(fields));
 }
-#endif
 
-void GStreamerIceTransportBackend::selectedCandidatePairChanged()
+void GStreamerIceTransportBackend::selectedCandidatePairChanged(const GstWebRTCICECandidatePair& selectedPair)
 {
-    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/8484
-#if GST_CHECK_VERSION(1, 27, 0)
-    GUniquePtr<GstWebRTCICECandidatePair> selectedPair(gst_webrtc_ice_transport_get_selected_candidate_pair(m_iceTransport.get()));
-    if (!selectedPair)
-        return;
-
-    auto localCandidate = candidateFromGstWebRTC(selectedPair->local);
-    auto remoteCandidate = candidateFromGstWebRTC(selectedPair->remote);
-    WTF::callOnMainThreadAndWait([weakThis = WeakPtr { *this }, localCandidate = WTF::move(localCandidate), remoteCandidate = WTF::move(remoteCandidate)] mutable {
-        if (!weakThis || !weakThis->m_client)
+    auto localCandidate = candidateFromGstWebRTC(selectedPair.local);
+    auto remoteCandidate = candidateFromGstWebRTC(selectedPair.remote);
+    callOnMainThread([target = m_signalTarget, localCandidate = WTF::move(localCandidate), remoteCandidate = WTF::move(remoteCandidate)] mutable {
+        auto* backend = target->target();
+        if (!backend || !backend->m_client)
             return;
-        weakThis->m_client->onSelectedCandidatePairChanged(WTF::move(localCandidate), WTF::move(remoteCandidate));
+        backend->m_client->onSelectedCandidatePairChanged(WTF::move(localCandidate), WTF::move(remoteCandidate));
     });
-#endif
 }
+#endif
 
 #undef GST_CAT_DEFAULT
 

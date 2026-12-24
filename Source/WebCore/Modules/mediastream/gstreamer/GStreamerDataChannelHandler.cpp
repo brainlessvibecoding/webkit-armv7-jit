@@ -74,23 +74,9 @@ GUniquePtr<GstStructure> GStreamerDataChannelHandler::fromRTCDataChannelInit(con
     return init;
 }
 
-struct DataChannelNotifier {
-    DataChannelNotifier(GStreamerDataChannelHandler& handler)
-        : m_handler(handler)
-    {
-    }
-
-    static void destruct(void* notifier, GClosure*)
-    {
-        delete static_cast<DataChannelNotifier*>(notifier);
-    }
-
-    // RTCDataChannelHandler is not refcounted, its unique instance is managed by the RTCDataChannel.
-    GStreamerDataChannelHandler& m_handler;
-};
-
 GStreamerDataChannelHandler::GStreamerDataChannelHandler(GRefPtr<GstWebRTCDataChannel>&& channel)
     : m_channel(WTF::move(channel))
+    , m_signalTarget(SignalTarget::create(*this))
 {
     static Atomic<uint64_t> nChannel = 0;
     m_channelId = makeString("webkit-webrtc-data-channel-"_s, nChannel.exchangeAdd(1));
@@ -107,36 +93,46 @@ GStreamerDataChannelHandler::GStreamerDataChannelHandler(GRefPtr<GstWebRTCDataCh
         checkState();
     }
 
-    m_signalHandlers.append(g_signal_connect_data(m_channel.get(), "notify::ready-state", G_CALLBACK(+[](GstWebRTCDataChannel*, GParamSpec*, DataChannelNotifier* notifier) {
-        notifier->m_handler.readyStateChanged();
-    }), new DataChannelNotifier { *this }, DataChannelNotifier::destruct, static_cast<GConnectFlags>(0)));
-    m_signalHandlers.append(g_signal_connect_data(m_channel.get(), "notify::buffered-amount", G_CALLBACK(+[](GstWebRTCDataChannel* channel, GParamSpec*, DataChannelNotifier* notifier) {
+    m_signalTarget->connect(m_channel.get(), "notify::ready-state", G_CALLBACK(+[](GstWebRTCDataChannel*, GParamSpec*, SignalTarget* target) {
+        target->withTarget([&](auto& handler) {
+            handler.readyStateChanged();
+        });
+    }));
+    m_signalTarget->connect(m_channel.get(), "notify::buffered-amount", G_CALLBACK(+[](GstWebRTCDataChannel* channel, GParamSpec*, SignalTarget* target) {
         uint64_t currentBufferedAmount;
         g_object_get(channel, "buffered-amount", &currentBufferedAmount, nullptr);
-        notifier->m_handler.bufferedAmountChanged(static_cast<size_t>(currentBufferedAmount));
-    }), new DataChannelNotifier { *this }, DataChannelNotifier::destruct, static_cast<GConnectFlags>(0)));
-    m_signalHandlers.append(g_signal_connect_data(m_channel.get(), "on-message-data", G_CALLBACK(+[](GstWebRTCDataChannel*, GBytes* bytes, DataChannelNotifier* notifier) {
-        notifier->m_handler.onMessageData(bytes);
-    }), new DataChannelNotifier { *this }, DataChannelNotifier::destruct, static_cast<GConnectFlags>(0)));
-    m_signalHandlers.append(g_signal_connect_data(m_channel.get(), "on-message-string", G_CALLBACK(+[](GstWebRTCDataChannel*, const char* message, DataChannelNotifier* notifier) {
-        notifier->m_handler.onMessageString(CStringView::unsafeFromUTF8(message));
-    }), new DataChannelNotifier { *this }, DataChannelNotifier::destruct, static_cast<GConnectFlags>(0)));
-    m_signalHandlers.append(g_signal_connect_data(m_channel.get(), "on-error", G_CALLBACK(+[](GstWebRTCDataChannel*, GError* error, DataChannelNotifier* notifier) {
-        notifier->m_handler.onError(error);
-    }), new DataChannelNotifier { *this }, DataChannelNotifier::destruct, static_cast<GConnectFlags>(0)));
-    m_signalHandlers.append(g_signal_connect_data(m_channel.get(), "on-close", G_CALLBACK(+[](GstWebRTCDataChannel*, DataChannelNotifier* notifier) {
-        notifier->m_handler.onClose();
-    }), new DataChannelNotifier { *this }, DataChannelNotifier::destruct, static_cast<GConnectFlags>(0)));
+        target->withTarget([&](auto& handler) {
+            handler.bufferedAmountChanged(static_cast<size_t>(currentBufferedAmount));
+        });
+    }));
+    m_signalTarget->connect(m_channel.get(), "on-message-data", G_CALLBACK(+[](GstWebRTCDataChannel*, GBytes* bytes, SignalTarget* target) {
+        target->withTarget([&](auto& handler) {
+            handler.onMessageData(bytes);
+        });
+    }));
+    m_signalTarget->connect(m_channel.get(), "on-message-string", G_CALLBACK(+[](GstWebRTCDataChannel*, const char* message, SignalTarget* target) {
+        target->withTarget([&](auto& handler) {
+            handler.onMessageString(CStringView::unsafeFromUTF8(message));
+        });
+    }));
+    m_signalTarget->connect(m_channel.get(), "on-error", G_CALLBACK(+[](GstWebRTCDataChannel*, GError* error, SignalTarget* target) {
+        target->withTarget([&](auto& handler) {
+            handler.onError(error);
+        });
+    }));
+    m_signalTarget->connect(m_channel.get(), "on-close", G_CALLBACK(+[](GstWebRTCDataChannel*, SignalTarget* target) {
+        target->withTarget([&](auto& handler) {
+            handler.onClose();
+        });
+    }));
 }
 
 GStreamerDataChannelHandler::~GStreamerDataChannelHandler()
 {
     DC_DEBUG("Deleting GStreamerDataChannelHandler for channel %p", m_channel.get());
-    if (!m_channel) [[unlikely]]
-        return;
-
-    while (!m_signalHandlers.isEmpty())
-        g_signal_handler_disconnect(m_channel.get(), m_signalHandlers.takeLast());
+    m_signalTarget->clear();
+    if (m_channel) [[likely]]
+        m_signalTarget->disconnect(m_channel.get());
 }
 
 RTCDataChannelInit GStreamerDataChannelHandler::dataChannelInit() const
@@ -370,13 +366,11 @@ void GStreamerDataChannelHandler::onMessageData(GBytes* bytes)
     if (!*m_client)
         return;
 
-    postTask([this, client = m_client, buffer = WTF::move(buffer)] {
-        UNUSED_VARIABLE(this); // Conditionally used in DC_MEMDUMP.
+    DC_MEMDUMP("Incoming raw data", buffer->span().data(), buffer->span().size());
+    postTask([client = m_client, buffer = WTF::move(buffer)] {
         if (!*client)
             return;
-        auto span = buffer->span();
-        DC_MEMDUMP("Incoming raw data", span.data(), span.size());
-        client.value()->didReceiveRawData(span);
+        client.value()->didReceiveRawData(buffer->span());
     });
 }
 

@@ -47,6 +47,8 @@
 #include <gst/webrtc/webrtc.h>
 #undef GST_USE_UNSTABLE_API
 
+#include <wtf/Lock.h>
+#include <wtf/MainThread.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
@@ -368,6 +370,55 @@ inline void unmapRtpBuffer(GstBuffer*, GstRTPBuffer* rtpBuffer)
 }
 
 using GstMappedRtpBuffer = GstBufferMapper<GstRTPBuffer, mapRtpBuffer, unmapRtpBuffer>;
+
+// Links the signal handlers of a GObject to an object that is not refcounted. Signals are emitted from streaming threads, a
+// handler can still run after it was disconnected. The target calls clear() before it goes, which waits for that handler.
+template<typename T>
+class GStreamerSignalTarget final : public ThreadSafeRefCounted<GStreamerSignalTarget<T>> {
+    WTF_MAKE_NONCOPYABLE(GStreamerSignalTarget);
+public:
+    static Ref<GStreamerSignalTarget> create(T& target) { return adoptRef(*new GStreamerSignalTarget(target)); }
+
+    void clear()
+    {
+        Locker locker { m_lock };
+        m_target = nullptr;
+    }
+
+    // The function must neither wait for the thread of the target nor emit signals of the same object.
+    template<typename F> void withTarget(NOESCAPE const F& function)
+    {
+        Locker locker { m_lock };
+        if (m_target)
+            function(*m_target);
+    }
+
+    // Only for targets that are destroyed on the main thread.
+    T* target() const WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        ASSERT(isMainThread());
+        return m_target;
+    }
+
+    void connect(gpointer instance, const char* signal, GCallback callback)
+    {
+        this->ref();
+        g_signal_connect_data(instance, signal, callback, this, [](gpointer self, GClosure*) {
+            static_cast<GStreamerSignalTarget*>(self)->deref();
+        }, static_cast<GConnectFlags>(0));
+    }
+
+    void disconnect(gpointer instance) { g_signal_handlers_disconnect_by_data(instance, this); }
+
+private:
+    explicit GStreamerSignalTarget(T& target)
+        : m_target(&target)
+    {
+    }
+
+    Lock m_lock;
+    T* m_target WTF_GUARDED_BY_LOCK(m_lock);
+};
 
 class StatsTimestampConverter {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StatsTimestampConverter);

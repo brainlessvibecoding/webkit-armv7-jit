@@ -22,6 +22,7 @@
 #if ENABLE(WEB_RTC) && USE(GSTREAMER_WEBRTC)
 
 #include "GRefPtrGStreamer.h"
+#include "GStreamerWebRTCUtils.h"
 #include "RTCSctpTransportBackend.h"
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakPtr.h>
@@ -48,6 +49,9 @@ private :
 
     GRefPtr<GstWebRTCSCTPTransport> m_backend;
     WeakPtr<RTCSctpTransportBackendClient> m_client;
+
+    using SignalTarget = GStreamerSignalTarget<GStreamerSctpTransportBackend>;
+    const Ref<SignalTarget> m_signalTarget;
 };
 
 } // namespace WebCore

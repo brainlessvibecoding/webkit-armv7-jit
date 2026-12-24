@@ -60,9 +60,6 @@ GStreamerDtlsTransportBackendObserver::GStreamerDtlsTransportBackendObserver(RTC
 
 void GStreamerDtlsTransportBackendObserver::stateChanged()
 {
-    if (!m_client)
-        return;
-
     callOnMainThread([this, protectedThis = Ref { *this }]() mutable {
         if (!m_client || !m_backend)
             return;
@@ -94,9 +91,12 @@ void GStreamerDtlsTransportBackendObserver::stateChanged()
 
 void GStreamerDtlsTransportBackendObserver::start()
 {
-    g_signal_connect_swapped(m_backend.get(), "notify::state", G_CALLBACK(+[](GStreamerDtlsTransportBackendObserver* observer) {
+    ref();
+    g_signal_connect_data(m_backend.get(), "notify::state", G_CALLBACK(+[](GstWebRTCDTLSTransport*, GParamSpec*, GStreamerDtlsTransportBackendObserver* observer) {
         observer->stateChanged();
-    }), this);
+    }), this, [](gpointer observer, GClosure*) {
+        static_cast<GStreamerDtlsTransportBackendObserver*>(observer)->deref();
+    }, static_cast<GConnectFlags>(0));
 }
 
 void GStreamerDtlsTransportBackendObserver::stop()
@@ -128,6 +128,7 @@ UniqueRef<RTCIceTransportBackend> GStreamerDtlsTransportBackend::iceTransportBac
 
 void GStreamerDtlsTransportBackend::registerClient(RTCDtlsTransportBackendClient& client)
 {
+    unregisterClient();
     m_observer = GStreamerDtlsTransportBackendObserver::create(client, GRefPtr<GstWebRTCDTLSTransport>(m_backend));
     m_observer->start();
 }
