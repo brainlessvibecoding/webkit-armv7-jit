@@ -2898,7 +2898,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         // Don't log if we already have a request pending or if we have to come back later so we don't flood dataFile.
         if (Options::logGC()) [[unlikely]]
             logRequestGC = m_requests.isEmpty() && !deferralContext && !isDeferred();
-        if (Options::gcMaxHeapSize()) [[unlikely]] {
+        if (Options::gcMaxHeapSize() && m_heapType == HeapType::Large) [[unlikely]] {
             size_t bytesAllocatedThisCycle = totalBytesAllocatedThisCycle();
             if (bytesAllocatedThisCycle <= Options::gcMaxHeapSize())
                 return false;
@@ -2908,6 +2908,8 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
 
         ASSERT(m_maxHeapSize > m_sizeAfterLastCollect);
         size_t bytesAllowedThisCycle = m_maxHeapSize - m_sizeAfterLastCollect;
+        if (Options::gcMaxHeapSize()) [[unlikely]]
+            bytesAllowedThisCycle = std::min<size_t>(bytesAllowedThisCycle, Options::gcMaxHeapSize());
 
         bool isCritical = overCriticalMemoryThreshold();
         if (isCritical)
