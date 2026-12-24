@@ -1294,13 +1294,18 @@ WEBKIT_DEFINE_ASYNC_DATA_STRUCT(ProbeData);
 
 static GstPadProbeReturn webkitMediaStreamSrcPadProbeCb(GstPad* pad, GstPadProbeInfo* info, ProbeData* data)
 {
+    // The first audio sample of a track pushes a tag event in the streaming thread, which must not take a reference of
+    // the element. See audioSamplesAvailable().
+    auto event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_STREAM_START && GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+        return GST_PAD_PROBE_OK;
+
     auto element = data->element.get();
     if (!element)
         return GST_PAD_PROBE_REMOVE;
 
     [[maybe_unused]] WebKitMediaStreamSrc* self = WEBKIT_MEDIA_STREAM_SRC_CAST(element.get());
 
-    auto event = GST_PAD_PROBE_INFO_EVENT(info);
     GST_DEBUG_OBJECT(self, "Event %" GST_PTR_FORMAT, event);
     switch (GST_EVENT_TYPE(event)) {
     case GST_EVENT_STREAM_START: {
@@ -1361,11 +1366,11 @@ void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc* self, MediaStreamTrackPr
     gst_bin_add(GST_BIN_CAST(self), element);
 
     GRefPtr stream = source->stream();
-    source->startObserving();
     auto sourceId = source->padName();
-    self->priv->sources.add(WTF::move(sourceId), WTF::move(source));
+    self->priv->sources.add(WTF::move(sourceId), source.copyRef());
     self->priv->tracks.append(track);
-    updateHasVideoTrack(self->priv);
+    if (track->isVideo())
+        self->priv->videoTrackState->hasVideoTrack.store(true);
 
     auto pad = adoptGRef(gst_element_get_static_pad(element, "src"));
     auto data = createProbeData();
@@ -1413,6 +1418,9 @@ void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc* self, MediaStreamTrackPr
     }));
 
     gst_element_sync_state_with_parent(element);
+
+    // The samples of a remote audio track come from another thread, right away.
+    source->startObserving();
 }
 
 void webkitMediaStreamSrcReplaceTrack(WebKitMediaStreamSrc* self, RefPtr<MediaStreamTrackPrivate>&& newTrack)
@@ -1467,6 +1475,11 @@ void webkitMediaStreamSrcSetStream(WebKitMediaStreamSrc* self, MediaStreamPrivat
     GST_DEBUG_OBJECT(self, "Associating with MediaStream");
     self->priv->stream->addObserver(*self->priv->mediaStreamObserver.get());
     auto tracks = stream->tracks();
+    if (isVideoPlayer) {
+        self->priv->videoTrackState->hasVideoTrack.store(tracks.containsIf([](auto& track) {
+            return track->isVideo();
+        }));
+    }
     for (auto& track : tracks) {
         if (!isVideoPlayer && track->isVideo())
             continue;

@@ -319,6 +319,9 @@ bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
     case RICE_IO_RECV_WOULD_BLOCK:
         return false;
     case RICE_IO_RECV_DATA: {
+        // Anybody can send an empty datagram, there is nothing in it for the agent.
+        if (!recv.data.len)
+            break;
         auto from = riceAddressToString(recv.data.from);
         auto to = riceAddressToString(recv.data.to);
         auto protocol = toRTCIceProtocol(recv.data.transport);

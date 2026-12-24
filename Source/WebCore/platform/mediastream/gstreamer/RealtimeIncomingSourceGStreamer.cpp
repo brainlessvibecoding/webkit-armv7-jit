@@ -80,7 +80,8 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
                 source->dispatchSample(WTF::move(sample));
         });
     });
-    // Disconnecting a handler doesn't wait for a running one, so the handlers have no plain pointer to this source.
+    // Neither disconnecting a handler nor removing a probe waits for a running one, so they have no plain pointer to
+    // this source.
     auto connectHandoff = [&](const char* signalName) {
         return g_signal_connect_data(m_sink.get(), signalName, handoffCallback, new ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer> { *this }, reinterpret_cast<GClosureNotify>(+[](gpointer data, GClosure*) {
             delete static_cast<ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer>*>(data);
@@ -90,7 +91,10 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
 
     auto sinkPad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
     m_sinkPadProbeId = gst_pad_add_probe(sinkPad.get(), static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM), reinterpret_cast<GstPadProbeCallback>(+[](GstPad* pad, GstPadProbeInfo* info, gpointer userData) -> GstPadProbeReturn {
-        auto self = reinterpret_cast<RealtimeIncomingSourceGStreamer*>(userData);
+        RefPtr self = static_cast<ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer>*>(userData)->get();
+        if (!self)
+            return GST_PAD_PROBE_REMOVE;
+
         if (info->type & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
             GRefPtr event = GST_PAD_PROBE_INFO_EVENT(info);
             return self->handleDownstreamEvent(adoptGRef(gst_pad_get_parent_element(pad)), WTF::move(event));
@@ -102,7 +106,9 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
             gst_pad_peer_query(srcSrcPad.get(), query);
         });
         return GST_PAD_PROBE_OK;
-    }), this, nullptr);
+    }), new ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer> { *this }, reinterpret_cast<GDestroyNotify>(+[](gpointer data) {
+        delete static_cast<ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer>*>(data);
+    }));
     return true;
 }
 

@@ -75,6 +75,10 @@
 #include <WebCore/SharedBuffer.h>
 #include <pal/SessionID.h>
 
+#if USE(LIBRICE)
+#include "RiceBackendProxyMessages.h"
+#endif
+
 #if ENABLE(APPLE_PAY_REMOTE_UI)
 #include "WebPaymentCoordinatorMessages.h"
 #endif
@@ -151,6 +155,13 @@ bool NetworkProcessConnection::dispatchMessage(IPC::Connection& connection, IPC:
             RELEASE_LOG_ERROR(WebRTC, "Received WebRTCResolver message while libWebRTCNetwork is not active");
         return true;
     }
+#endif
+
+#if USE(LIBRICE)
+    // The proxies receive their messages in a work queue. These ones were sent before the network process knew that
+    // their proxy is gone.
+    if (decoder.messageReceiverName() == Messages::RiceBackendProxy::messageReceiverName())
+        return true;
 #endif
 
     if (decoder.messageReceiverName() == Messages::WebIDBConnectionToServer::messageReceiverName()) {

@@ -136,6 +136,8 @@ WebCore::RiceGatherResult RiceBackendProxy::gatherSocketAddresses(WebCore::Scrip
 
 void RiceBackendProxy::notifyIncomingData(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, std::span<const uint8_t> data)
 {
+    if (data.empty())
+        return;
     m_client->notifyIncomingData(streamId, protocol, WTF::move(from), WTF::move(to), data);
 }
 
