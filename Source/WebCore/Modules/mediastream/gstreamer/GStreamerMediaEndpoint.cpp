@@ -2756,6 +2756,10 @@ GUniquePtr<GstStructure> GStreamerMediaEndpoint::preprocessStats(const GRefPtr<G
             return nullptr;
 
         for (auto& sender : peerConnectionBackend->connection().getSenders()) {
+            // close() stops the senders, the answer to an earlier getStats() can come after it.
+            if (sender.get().isStopped())
+                continue;
+
             auto& backend = peerConnectionBackend->backendFromRTPSender(sender);
             GUniquePtr<GstStructure> stats, captureStats;
             ASCIILiteral captureStatsName;
