@@ -989,8 +989,7 @@ void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<Composition
                     m_backingStore = CoordinatedBackingStore::create();
                 layer.setBackingStore(m_backingStore.get());
 
-                if (m_animatedBackingStoreClient)
-                    layer.setAnimatedBackingStoreClient(m_animatedBackingStoreClient.get());
+                layer.setAnimatedBackingStoreClient(m_animatedBackingStoreClient.get());
             } else {
                 layer.setBackingStore(nullptr);
                 layer.setAnimatedBackingStoreClient(nullptr);
