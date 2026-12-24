@@ -413,9 +413,6 @@ void RealtimeOutgoingMediaSourceGStreamer::replaceTrack(const RefPtr<MediaStream
 
         m_pendingTrackId = trackPrivate ? trackPrivate->id() : emptyString();
         auto updateMsid = [](GstCapsFeatures*, GstStructure* structure, gpointer userData) -> gboolean {
-            if (!gst_structure_has_field_typed(structure, "a-msid", G_TYPE_STRING)) [[unlikely]]
-                return TRUE;
-
             auto self = static_cast<RealtimeOutgoingMediaSourceGStreamer*>(userData);
             if (self->m_pendingTrackId.isEmpty())
                 gst_structure_remove_field(structure, "a-msid");

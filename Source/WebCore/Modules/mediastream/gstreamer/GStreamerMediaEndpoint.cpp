@@ -2241,12 +2241,12 @@ GstElement* GStreamerMediaEndpoint::requestAuxiliarySender(GRefPtr<GstWebRTCDTLS
         uint32_t estimatedBitrate;
         g_object_get(estimator, "estimated-bitrate", &estimatedBitrate, nullptr);
 
-        callOnMainThread([holder, estimatedBitrate] {
-            RefPtr endPoint = holder->endPoint.get();
+        callOnMainThread([weakEndPoint = holder->endPoint, transport = holder->transport, estimatedBitrate] {
+            RefPtr endPoint = weakEndPoint.get();
             if (!endPoint)
                 return;
             if (auto peerConnectionBackend = endPoint->peerConnectionBackend())
-                peerConnectionBackend->dispatchSenderBitrateRequest(holder->transport, estimatedBitrate);
+                peerConnectionBackend->dispatchSenderBitrateRequest(transport, estimatedBitrate);
         });
     }), holder, reinterpret_cast<GClosureNotify>(+[](gpointer data, GClosure*) {
         destroyAuxiliarySenderDataHolder(static_cast<AuxiliarySenderDataHolder*>(data));

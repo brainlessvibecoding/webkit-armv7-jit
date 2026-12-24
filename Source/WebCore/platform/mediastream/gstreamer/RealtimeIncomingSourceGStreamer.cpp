@@ -60,8 +60,9 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
         auto sample = adoptGRef(gst_sample_new(buffer, caps.get(), nullptr, nullptr));
         // dispatchSample might trigger RealtimeMediaSource::notifySettingsDidChangeObservers()
         // which expects to run in the main thread.
-        callOnMainThread([source, sample = WTF::move(sample)]() mutable {
-            source->dispatchSample(WTF::move(sample));
+        callOnMainThread([weakSource = ThreadSafeWeakPtr { *source }, sample = WTF::move(sample)]() mutable {
+            if (RefPtr source = weakSource.get())
+                source->dispatchSample(WTF::move(sample));
         });
     });
     g_signal_connect(m_sink.get(), "preroll-handoff", handoffCallback, this);
