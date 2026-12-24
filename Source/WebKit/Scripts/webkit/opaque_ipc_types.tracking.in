@@ -205,6 +205,7 @@
     [NotSentFromWebContent] MessageParam GPUProcess.ResolveBookmarkDataForCacheDirectory bookmarkData
     [NotSentFromWebContent] MessageParam LegacyCustomProtocolManager.DidLoadData data
     [NotSentFromWebContent] MessageParam LibWebRTCNetwork.SignalReadPacket data
+    [NotSentFromWebContent] MessageParam RiceBackendProxy.NotifyIncomingData data
     [NotSentFromWebContent] MessageParam WebPage.DidChooseFilesForOpenPanelWithDisplayStringAndIcon iconData
     [NotSentFromWebContent] MessageParam WebPage.InsertMultiRepresentationHEIC data
     [NotSentFromWebContent] MessageParam WebPage.LoadDataInFrame data

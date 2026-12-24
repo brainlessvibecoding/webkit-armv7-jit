@@ -140,6 +140,7 @@ void RiceBackend::initialize(NetworkConnectionToWebProcess& connectionToWebProce
 
 RiceBackend::RiceBackend(NetworkConnectionToWebProcess& connection)
     : m_connection(connection)
+    , m_ipcConnection(connection.connection())
 {
     static Atomic<uint32_t> counter = 0;
     auto id = counter.load();
@@ -201,12 +202,9 @@ GRefPtr<GSource> RiceBackend::getRecvSourceForStream(unsigned streamId)
     return it != m_sockets.end() ? it->value.source : nullptr;
 }
 
-void RiceBackend::notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol protocol, String&& from, String&& to, WebCore::SharedMemory::Handle&& data)
+void RiceBackend::notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol protocol, const String& from, const String& to, std::span<const uint8_t> data)
 {
-    callOnMainRunLoopAndWait([&, streamId, protocol, data = WTF::move(data), from = WTF::move(from), to = WTF::move(to)] mutable {
-        if (RefPtr connection = messageSenderConnection())
-            connection->send(Messages::RiceBackendProxy::NotifyIncomingData { streamId, protocol, from, to, WTF::move(data) }, messageSenderDestinationID());
-    });
+    m_ipcConnection->send(Messages::RiceBackendProxy::NotifyIncomingData { streamId, protocol, from, to, data }, messageSenderDestinationID());
 }
 
 struct ResolveAddressData {
@@ -324,8 +322,7 @@ bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
         auto from = riceAddressToString(recv.data.from);
         auto to = riceAddressToString(recv.data.to);
         auto protocol = toRTCIceProtocol(recv.data.transport);
-        if (auto handle = SharedMemoryHandle::createCopy(std::span { data }.first(recv.data.len), SharedMemoryProtection::ReadOnly)) [[likely]]
-            notifyIncomingData(streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(*handle));
+        notifyIncomingData(streamId, protocol, from, to, std::span { data }.first(recv.data.len));
         break;
     }
     case RICE_IO_RECV_CLOSED: {
@@ -547,10 +544,8 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
             backend->configureSockets();
         }
 
-        callOnMainRunLoopAndWait([&, address = WTF::move(localAddressString)] mutable {
-            if (RefPtr connection = backend->messageSenderConnection())
-                connection->send(Messages::RiceBackendProxy::AllocatedSocket { data->streamId, data->componentId, data->protocol, data->from, data->to, address }, backend->messageSenderDestinationID());
-        });
+        // Sent the same way as the packets, which could otherwise arrive before it.
+        backend->m_ipcConnection->send(Messages::RiceBackendProxy::AllocatedSocket { data->streamId, data->componentId, data->protocol, data->from, data->to, localAddressString }, backend->messageSenderDestinationID());
     }, data, nullptr);
 }
 

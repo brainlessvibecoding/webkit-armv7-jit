@@ -26,7 +26,7 @@
 
 namespace WebCore {
 
-class RealtimeIncomingSourceGStreamer : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer> {
+class RealtimeIncomingSourceGStreamer : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer, WTF::DestructionThread::Main> {
 public:
     WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 
@@ -50,6 +50,7 @@ private:
     // RealtimeMediaSource API
     const RealtimeMediaSourceCapabilities& capabilities() final;
 
+    // Called in the streaming thread for the audio sources, in the main thread for the video ones.
     virtual void dispatchSample(GRefPtr<GstSample>&&) = 0;
 
     void forEachClient(Function<void(GstElement*)>&&);
@@ -60,6 +61,7 @@ private:
     mutable Lock m_sinkLock;
     GRefPtr<GstElement> m_sink;
     unsigned long m_sinkPadProbeId;
+    std::array<unsigned long, 2> m_handoffIds { };
     Lock m_clientLock;
     HashMap<int, GRefPtr<GstElement>> m_clients WTF_GUARDED_BY_LOCK(m_clientLock);
     MonotonicTime m_lastTagUpdate;

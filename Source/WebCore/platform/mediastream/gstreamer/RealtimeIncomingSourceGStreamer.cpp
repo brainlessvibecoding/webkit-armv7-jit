@@ -61,9 +61,18 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
     g_object_set(m_sink.get(), "signal-handoffs", TRUE, nullptr);
 
     auto handoffCallback = G_CALLBACK(+[](GstElement*, GstBuffer* buffer, GstPad* pad, gpointer userData) {
-        auto source = reinterpret_cast<RealtimeIncomingSourceGStreamer*>(userData);
+        RefPtr source = static_cast<ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer>*>(userData)->get();
+        if (!source)
+            return;
+
         auto caps = adoptGRef(gst_pad_get_current_caps(pad));
         auto sample = adoptGRef(gst_sample_new(buffer, caps.get(), nullptr, nullptr));
+        // The sound must not wait for a busy main thread, nothing of an audio source depends on it.
+        if (source->isIncomingAudioSource()) {
+            source->dispatchSample(WTF::move(sample));
+            return;
+        }
+
         // dispatchSample might trigger RealtimeMediaSource::notifySettingsDidChangeObservers()
         // which expects to run in the main thread.
         callOnMainThread([weakSource = ThreadSafeWeakPtr { *source }, sample = WTF::move(sample)]() mutable {
@@ -71,8 +80,13 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
                 source->dispatchSample(WTF::move(sample));
         });
     });
-    g_signal_connect(m_sink.get(), "preroll-handoff", handoffCallback, this);
-    g_signal_connect(m_sink.get(), "handoff", handoffCallback, this);
+    // Disconnecting a handler doesn't wait for a running one, so the handlers have no plain pointer to this source.
+    auto connectHandoff = [&](const char* signalName) {
+        return g_signal_connect_data(m_sink.get(), signalName, handoffCallback, new ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer> { *this }, reinterpret_cast<GClosureNotify>(+[](gpointer data, GClosure*) {
+            delete static_cast<ThreadSafeWeakPtr<RealtimeIncomingSourceGStreamer>*>(data);
+        }), static_cast<GConnectFlags>(0));
+    };
+    m_handoffIds = { connectHandoff("preroll-handoff"), connectHandoff("handoff") };
 
     auto sinkPad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
     m_sinkPadProbeId = gst_pad_add_probe(sinkPad.get(), static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM), reinterpret_cast<GstPadProbeCallback>(+[](GstPad* pad, GstPadProbeInfo* info, gpointer userData) -> GstPadProbeReturn {
@@ -101,7 +115,8 @@ void RealtimeIncomingSourceGStreamer::tearDown()
 
     auto sinkPad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
     gst_pad_remove_probe(sinkPad.get(), m_sinkPadProbeId);
-    g_signal_handlers_disconnect_by_data(m_sink.get(), this);
+    for (auto handoffId : m_handoffIds)
+        g_signal_handler_disconnect(m_sink.get(), handoffId);
 
     {
         Locker locker { m_sinkLock };

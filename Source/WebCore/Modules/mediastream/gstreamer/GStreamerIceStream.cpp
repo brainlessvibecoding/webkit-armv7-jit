@@ -224,18 +224,14 @@ bool webkitGstWebRTCIceStreamGatherCandidates(WebKitGstIceStream* stream)
     return webkitGstWebRTCIceStreamGatherCandidates(GST_WEBRTC_ICE_STREAM(stream));
 }
 
-void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream, WebCore::RTCIceProtocol protocol, String&& from, String&& to, SharedMemory::Handle&& handle)
+void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream, WebCore::RTCIceProtocol protocol, String&& from, String&& to, std::span<const uint8_t> data)
 {
-    GST_TRACE_OBJECT(stream, "Received %zu bytes", handle.size());
-    auto sharedMemory = SharedMemory::map(WTF::move(handle), SharedMemory::Protection::ReadOnly);
-    if (!sharedMemory) [[unlikely]]
-        return;
+    GST_TRACE_OBJECT(stream, "Received %zu bytes", data.size());
 
     RiceTransportType transport = fromRTCIceProtocol(protocol);
     auto riceFrom = riceAddressFromString(from);
     auto riceTo = riceAddressFromString(to);
     auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
-    auto buffer = sharedMemory->createSharedBuffer(sharedMemory->size());
     RiceStreamIncomingData result;
 
     {
@@ -247,7 +243,7 @@ void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream
     // We do rtcp muxing into rtp, so the component ID is always 1.
     size_t componentId = 1;
     rice_stream_handle_incoming_data(stream->priv->riceStream.get(), componentId, transport, riceFrom.get(),
-        riceTo.get(), buffer->span().data(), buffer->size(), now.nanoseconds(), &result);
+        riceTo.get(), data.data(), data.size(), now.nanoseconds(), &result);
 
     if (result.handled) {
         // May result in either the gather or conncheck sources making further progress.

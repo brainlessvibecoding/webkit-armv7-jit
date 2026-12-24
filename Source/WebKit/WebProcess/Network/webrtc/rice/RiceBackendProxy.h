@@ -26,12 +26,14 @@
 #include "SharedPreferencesForWebProcess.h"
 #include "WebPageProxyIdentifier.h"
 #include "WebProcess.h"
+#include "WorkQueueMessageReceiver.h"
 #include <WebCore/Document.h>
 #include <WebCore/GStreamerIceAgent.h>
 #include <WebCore/RTCIceComponent.h>
 #include <WebCore/RTCIceConnectionState.h>
 #include <WebCore/SharedMemory.h>
 #include <wtf/ThreadSafeWeakPtr.h>
+#include <wtf/WorkQueue.h>
 
 namespace IPC {
 class Connection;
@@ -44,7 +46,7 @@ struct RiceBackendIdentifierType { };
 
 using RiceBackendIdentifier = ObjectIdentifier<RiceBackendIdentifierType>;
 
-class RiceBackendProxy : public IPC::MessageSender, public IPC::MessageReceiver, public WebCore::RiceBackend, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RiceBackendProxy, WTF::DestructionThread::MainRunLoop> {
+class RiceBackendProxy : public IPC::MessageSender, public WebCore::RiceBackend, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RiceBackendProxy, WTF::DestructionThread::MainRunLoop> {
 public:
     static RefPtr<RiceBackendProxy> create(WebPageProxyIdentifier, WebCore::RiceBackendClient&);
     ~RiceBackendProxy();
@@ -55,6 +57,24 @@ public:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&);
 
 private:
+    // The connection keeps its receivers alive, so it gets this object instead of the backend.
+    class MessageReceiver final : public IPC::WorkQueueMessageReceiver<WTF::DestructionThread::Any> {
+    public:
+        static Ref<MessageReceiver> create(RiceBackendProxy& backend) { return adoptRef(*new MessageReceiver(backend)); }
+
+    private:
+        explicit MessageReceiver(RiceBackendProxy& backend)
+            : m_backend(backend)
+        {
+        }
+
+        void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
+
+        const ThreadSafeWeakPtr<RiceBackendProxy> m_backend;
+    };
+
+    static WorkQueue& messageQueueSingleton();
+
     RiceBackendProxy(Ref<IPC::Connection>&&, WebPageProxyIdentifier, RiceBackendIdentifier, WebCore::RiceBackendClient&);
 
     // RiceBackend (Web -> Network)
@@ -73,8 +93,8 @@ private:
     void refRiceBackend() final { ref(); }
     void derefRiceBackend() final { deref(); }
 
-    // RiceBackendClient (Network -> Web)
-    void notifyIncomingData(unsigned, WebCore::RTCIceProtocol, String&&, String&&, WebCore::SharedMemory::Handle&&);
+    // RiceBackendClient (Network -> Web), called in the message queue.
+    void notifyIncomingData(unsigned, WebCore::RTCIceProtocol, String&&, String&&, std::span<const uint8_t>);
     void allocatedSocket(unsigned, unsigned, WebCore::RTCIceProtocol, String&&, String&&, String&&);
 
     // MessageSender
@@ -83,7 +103,7 @@ private:
 
     const Ref<IPC::Connection> m_connection;
     WebPageProxyIdentifier m_webPageProxyID;
-    RefPtr<WebCore::RiceBackendClient> m_client;
+    const RefPtr<WebCore::RiceBackendClient> m_client;
     const RiceBackendIdentifier m_identifier;
 };
 

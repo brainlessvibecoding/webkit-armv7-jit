@@ -146,6 +146,12 @@ private:
 static void webkitMediaStreamSrcEnsureStreamCollectionPosted(WebKitMediaStreamSrc*, bool isEmpty = false);
 
 
+// What the audio sources need to know about the video of the same element, in their streaming threads.
+struct VideoTrackState : public ThreadSafeRefCounted<VideoTrackState> {
+    Atomic<bool> hasVideoTrack { false };
+    Atomic<bool> firstVideoSampleSeen { false };
+};
+
 class InternalSource final : public MediaStreamTrackPrivateObserver,
     public RefCounted<InternalSource>,
     public RealtimeMediaSourceObserver,
@@ -155,9 +161,9 @@ class InternalSource final : public MediaStreamTrackPrivateObserver,
     WTF_MAKE_TZONE_ALLOCATED_INLINE(InternalSource);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(InternalSource);
 public:
-    static Ref<InternalSource> create(GstElement* parent, MediaStreamTrackPrivate& track, const String& padName, bool consumerIsVideoPlayer)
+    static Ref<InternalSource> create(GstElement* parent, Ref<VideoTrackState>&& videoTrackState, MediaStreamTrackPrivate& track, const String& padName, bool consumerIsVideoPlayer)
     {
-        return adoptRef(*new InternalSource(parent, track, padName, consumerIsVideoPlayer));
+        return adoptRef(*new InternalSource(parent, WTF::move(videoTrackState), track, padName, consumerIsVideoPlayer));
     }
 
     void ref() const final { RefCounted::ref(); }
@@ -369,7 +375,12 @@ public:
 
         if (!m_hasPushedInitialTags) {
             auto pad = adoptGRef(gst_element_get_static_pad(m_src.get(), "src"));
-            gst_pad_push_event(pad.get(), gst_event_new_tag(gst_stream_get_tags(m_stream.get())));
+            GRefPtr<GstStream> stream;
+            {
+                Locker locker { m_streamLock };
+                stream = m_stream;
+            }
+            gst_pad_push_event(pad.get(), gst_event_new_tag(gst_stream_get_tags(stream.get())));
             m_hasPushedInitialTags = true;
         }
 
@@ -462,7 +473,7 @@ public:
         if (!parent || !m_isObserving)
             return;
 
-        updateFirstVideoSampleSeenFlag();
+        m_videoTrackState->firstVideoSampleSeen.store(true);
 
         auto videoFrameSize = videoFrame.presentationSize();
         IntSize captureSize(videoFrameSize.width(), videoFrameSize.height());
@@ -520,14 +531,15 @@ public:
 
     void audioSamplesAvailable(const MediaTime&, const PlatformAudioData& audioData, const AudioStreamDescription&, size_t) final
     {
-        auto parent = m_parent.get();
-        if (!parent || !m_isObserving)
+        // Not the main thread: this must not take a reference of the parent, releasing the last one here would wait
+        // for the lock that the source of the track holds during this call.
+        if (!m_isObserving)
             return;
 
         if (!m_track)
             return;
 
-        if (receivedAudioSampleBeforeVideo())
+        if (m_videoTrackState->hasVideoTrack.load() && !m_videoTrackState->firstVideoSampleSeen.load())
             return;
 
         const auto& data = static_cast<const GStreamerAudioData&>(audioData);
@@ -575,14 +587,13 @@ public:
     GstStream* stream() const { return m_stream.get(); }
 
     bool parentKeepsStreamOnTrackEnd();
-    void updateFirstVideoSampleSeenFlag();
-    bool receivedAudioSampleBeforeVideo();
 
     const GstStructure* stats() const { return m_stats.get(); }
 
 private:
-    InternalSource(GstElement* parent, MediaStreamTrackPrivate& track, const String& padName, bool consumerIsVideoPlayer)
+    InternalSource(GstElement* parent, Ref<VideoTrackState>&& videoTrackState, MediaStreamTrackPrivate& track, const String& padName, bool consumerIsVideoPlayer)
         : m_parent(parent)
+        , m_videoTrackState(WTF::move(videoTrackState))
         , m_track(&track)
         , m_padName(padName)
         , m_consumerIsVideoPlayer(consumerIsVideoPlayer)
@@ -762,12 +773,8 @@ private:
             m_silentSampleCaps = adoptGRef(gst_audio_info_to_caps(&info));
         }
 
-        auto parent = m_parent.get();
-        if (!parent)
-            return;
-
         auto buffer = adoptGRef(gst_buffer_new_and_alloc(512));
-        GST_BUFFER_DTS(buffer.get()) = GST_BUFFER_PTS(buffer.get()) = gst_element_get_current_running_time(parent.get());
+        GST_BUFFER_DTS(buffer.get()) = GST_BUFFER_PTS(buffer.get()) = gst_element_get_current_running_time(m_src.get());
         GstAudioInfo info;
         gst_audio_info_from_caps(&info, m_silentSampleCaps.get());
         {
@@ -783,7 +790,10 @@ private:
         if (m_src)
             g_signal_handlers_disconnect_matched(m_src.get(), G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
 
-        m_stream = webkitMediaStreamNew(track());
+        {
+            Locker locker { m_streamLock };
+            m_stream = webkitMediaStreamNew(track());
+        }
 
         g_signal_connect_swapped(m_stream.get(), "notify::tags", G_CALLBACK(+[](InternalSource* self) {
             auto pad = adoptGRef(gst_element_get_static_pad(self->m_src.get(), "src"));
@@ -856,6 +866,7 @@ private:
     }
 
     GThreadSafeWeakPtr<GstElement> m_parent { nullptr };
+    const Ref<VideoTrackState> m_videoTrackState;
     RefPtr<MediaStreamTrackPrivate> m_track;
     RefPtr<RealtimeMediaSource> m_trackSource;
     GRefPtr<GstElement> m_src;
@@ -880,6 +891,8 @@ private:
     std::optional<int> m_webrtcSourceClientId;
     bool m_consumerIsVideoPlayer { false };
     bool m_isIncomingVideoSource { false };
+    // Changes on the main thread only, the streaming threads of the tracks use it as well.
+    Lock m_streamLock;
     GRefPtr<GstStream> m_stream;
     bool m_isVideoTrack { false };
     std::pair<Seconds, unsigned> m_frameRateStats { Seconds::nan(), 0 };
@@ -900,7 +913,7 @@ struct _WebKitMediaStreamSrcPrivate {
     Atomic<unsigned> audioPadCounter;
     Atomic<unsigned> videoPadCounter;
     unsigned groupId;
-    bool firstVideoSampleSeen { false };
+    const Ref<VideoTrackState> videoTrackState { adoptRef(*new VideoTrackState) };
     bool keepsStreamOnTrackEnd { false };
 };
 
@@ -916,32 +929,11 @@ bool InternalSource::parentKeepsStreamOnTrackEnd()
     return parent && WEBKIT_MEDIA_STREAM_SRC_CAST(parent.get())->priv->keepsStreamOnTrackEnd;
 }
 
-void InternalSource::updateFirstVideoSampleSeenFlag()
+static void updateHasVideoTrack(WebKitMediaStreamSrcPrivate* priv)
 {
-    auto parent = m_parent.get();
-    if (!parent)
-        return;
-
-    auto src = WEBKIT_MEDIA_STREAM_SRC_CAST(parent.get());
-    src->priv->firstVideoSampleSeen = true;
-}
-
-bool InternalSource::receivedAudioSampleBeforeVideo()
-{
-    auto parent = m_parent.get();
-    if (!parent)
-        return false;
-
-    auto src = WEBKIT_MEDIA_STREAM_SRC_CAST(parent.get());
-    if (src->priv->firstVideoSampleSeen)
-        return false;
-
-    for (auto& track : src->priv->tracks) {
-        if (track->isVideo())
-            return true;
-    }
-
-    return false;
+    priv->videoTrackState->hasVideoTrack.store(priv->tracks.containsIf([](auto& track) {
+        return track->isVideo();
+    }));
 }
 
 void WebKitMediaStreamObserver::activeStatusChanged()
@@ -1004,6 +996,7 @@ void WebKitMediaStreamObserver::didRemoveTrack(MediaStreamTrackPrivate& track)
     priv->tracks.removeFirstMatching([&](auto& item) -> bool {
         return item->id() == track.id();
     });
+    updateHasVideoTrack(priv);
 
     if (sourceId.isNull())
         return;
@@ -1363,7 +1356,7 @@ void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc* self, MediaStreamTrackPr
     GST_DEBUG_OBJECT(self, "Setup %s source for track %s", sourceType.characters(), track->id().utf8().data());
 
     auto padName = makeString(sourceType, "_src"_s, counter);
-    Ref source = InternalSource::create(GST_ELEMENT_CAST(self), *track, padName, consumerIsVideoPlayer);
+    Ref source = InternalSource::create(GST_ELEMENT_CAST(self), self->priv->videoTrackState.copyRef(), *track, padName, consumerIsVideoPlayer);
     auto* element = source->get();
     gst_bin_add(GST_BIN_CAST(self), element);
 
@@ -1372,6 +1365,7 @@ void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc* self, MediaStreamTrackPr
     auto sourceId = source->padName();
     self->priv->sources.add(WTF::move(sourceId), WTF::move(source));
     self->priv->tracks.append(track);
+    updateHasVideoTrack(self->priv);
 
     auto pad = adoptGRef(gst_element_get_static_pad(element, "src"));
     auto data = createProbeData();

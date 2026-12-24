@@ -26,9 +26,11 @@
 #include "NetworkConnectionToWebProcessMessages.h"
 #include "NetworkProcessConnection.h"
 #include "RiceBackendMessages.h"
+#include "RiceBackendProxyMessages.h"
 
 #include <WebCore/ExceptionOr.h>
 #include <WebCore/RiceUtilities.h>
+#include <wtf/NeverDestroyed.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -44,7 +46,22 @@ RefPtr<RiceBackendProxy> RiceBackendProxy::create(WebPageProxyIdentifier webPage
     if (!identifier)
         return nullptr;
 
-    return adoptRef(*new RiceBackendProxy(WTF::move(connection), webPageProxyID, *identifier, client));
+    Ref backend = adoptRef(*new RiceBackendProxy(WTF::move(connection), webPageProxyID, *identifier, client));
+    // The received packets must not wait for the main thread, a busy page would interrupt the sound of a call.
+    backend->m_connection->addWorkQueueMessageReceiver(Messages::RiceBackendProxy::messageReceiverName(), messageQueueSingleton(), MessageReceiver::create(backend.get()), backend->messageSenderDestinationID());
+    return backend;
+}
+
+WorkQueue& RiceBackendProxy::messageQueueSingleton()
+{
+    static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("RiceBackendProxy"_s, WorkQueue::QOS::UserInteractive);
+    return queue.get();
+}
+
+void RiceBackendProxy::MessageReceiver::didReceiveMessage(IPC::Connection& connection, IPC::Decoder& decoder)
+{
+    if (RefPtr backend = m_backend.get())
+        backend->didReceiveMessage(connection, decoder);
 }
 
 RiceBackendProxy::RiceBackendProxy(Ref<IPC::Connection>&& connection, WebPageProxyIdentifier webPageProxyID, RiceBackendIdentifier identifier, WebCore::RiceBackendClient& client)
@@ -55,12 +72,11 @@ RiceBackendProxy::RiceBackendProxy(Ref<IPC::Connection>&& connection, WebPagePro
     , m_identifier(identifier)
 {
     ASSERT(RunLoop::isMain());
-    WebProcess::singleton().addRiceBackend(m_identifier, *this);
 }
 
 RiceBackendProxy::~RiceBackendProxy()
 {
-    WebProcess::singleton().removeRiceBackend(m_identifier);
+    m_connection->removeWorkQueueMessageReceiver(Messages::RiceBackendProxy::messageReceiverName(), messageSenderDestinationID());
     m_connection->send(Messages::NetworkConnectionToWebProcess::DestroyRiceBackend(m_identifier), 0);
 }
 
@@ -118,9 +134,9 @@ WebCore::RiceGatherResult RiceBackendProxy::gatherSocketAddresses(WebCore::Scrip
     return result;
 }
 
-void RiceBackendProxy::notifyIncomingData(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, WebCore::SharedMemory::Handle&& data)
+void RiceBackendProxy::notifyIncomingData(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, std::span<const uint8_t> data)
 {
-    m_client->notifyIncomingData(streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(data));
+    m_client->notifyIncomingData(streamId, protocol, WTF::move(from), WTF::move(to), data);
 }
 
 void RiceBackendProxy::send(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, WebCore::SharedMemory::Handle&& data)

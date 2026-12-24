@@ -67,9 +67,9 @@ class RiceBackendClient : public ThreadSafeRefCounted<RiceBackendClient> {
 public:
     static Ref<RiceBackendClient> create() { return adoptRef(*new RiceBackendClient); }
 
-    using IncomingDataCallback = WTF::Function<void(unsigned, RTCIceProtocol, String&&, String&&, WebCore::SharedMemory::Handle&&)>;
+    using IncomingDataCallback = WTF::Function<void(unsigned, RTCIceProtocol, String&&, String&&, std::span<const uint8_t>)>;
     void setIncomingDataCallback(IncomingDataCallback&& callback) { m_incomingDataCallback = WTF::move(callback); }
-    void notifyIncomingData(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, WebCore::SharedMemoryHandle&& data) { m_incomingDataCallback(streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(data)); }
+    void notifyIncomingData(unsigned streamId, RTCIceProtocol protocol, String&& from, String&& to, std::span<const uint8_t> data) { m_incomingDataCallback(streamId, protocol, WTF::move(from), WTF::move(to), data); }
 
     using AllocatedSocketCallback = WTF::Function<void(unsigned, unsigned, RTCIceProtocol, String&&, String&&, String&&)>;
     void setAllocatedSocketCallback(AllocatedSocketCallback&& callback) { m_allocatedSocketCallback = WTF::move(callback); }

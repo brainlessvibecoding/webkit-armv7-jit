@@ -91,7 +91,7 @@ public:
     GRefPtr<RiceSockets> getSocketsForStream(unsigned);
     GRefPtr<GSource> getRecvSourceForStream(unsigned);
 
-    void notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol, String&&, String&&, WebCore::SharedMemory::Handle&&);
+    void notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol, const String&, const String&, std::span<const uint8_t>);
 
     void allocateSocket(unsigned, unsigned, WebCore::RTCIceProtocol, const String&, const String&);
     void removeSocket(unsigned, unsigned, WebCore::RTCIceProtocol, const String&, const String&);
@@ -105,6 +105,8 @@ private:
     uint64_t messageSenderDestinationID() const final;
 
     WeakPtr<NetworkConnectionToWebProcess> m_connection;
+    // For the threads that receive packets, m_connection is usable only from the main thread.
+    const Ref<IPC::Connection> m_ipcConnection;
 
     RefPtr<RunLoop> m_runLoop;
 
