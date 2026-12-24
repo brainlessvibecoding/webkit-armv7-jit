@@ -282,8 +282,23 @@ TryMallocReturnValue tryFastRealloc(void* p, size_t n)
     return realloc(p, n);
 }
 
-void releaseFastMallocFreeMemory() { }
-void releaseFastMallocFreeMemoryForThisThread() { }
+#if OS(LINUX)
+// Only there if the process runs with mimalloc in place of the C library's allocator.
+extern "C" __attribute__((weak)) void mi_collect(bool force);
+#endif
+
+void releaseFastMallocFreeMemory()
+{
+#if OS(LINUX)
+    if (mi_collect)
+        mi_collect(true);
+#endif
+}
+
+void releaseFastMallocFreeMemoryForThisThread()
+{
+    releaseFastMallocFreeMemory();
+}
 
 FastMallocStatistics fastMallocStatistics()
 {
