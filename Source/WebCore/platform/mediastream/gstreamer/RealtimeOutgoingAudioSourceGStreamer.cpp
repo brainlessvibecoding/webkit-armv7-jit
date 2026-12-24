@@ -60,6 +60,10 @@ void RealtimeOutgoingAudioSourceGStreamer::initialize()
     static Atomic<uint64_t> sourceCounter = 0;
     gst_element_set_name(m_bin.get(), makeString("outgoing-audio-source-"_s, sourceCounter.exchangeAdd(1)).ascii().data());
 
+    // The fallback is only for senders without track. Next to a track it would run for the whole call, with all its buffers dropped.
+    if (m_outgoingSource)
+        return;
+
     m_fallbackSource = gst_element_factory_make("audiotestsrc", nullptr);
     gst_util_set_object_arg(G_OBJECT(m_fallbackSource.get()), "wave", "silence");
     g_object_set(m_fallbackSource.get(), "is-live", TRUE, "do-timestamp", TRUE, nullptr);
