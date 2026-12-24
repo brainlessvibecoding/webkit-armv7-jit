@@ -554,7 +554,9 @@ void Device::drawImageQuadDirect(const SkImage* image,
     }
 
     SkSamplingOptions sampling = origSampling;
-    bool sharpenMM = fContext->priv().options().fSharpenMipmappedTextures;
+    // The nearest mip level is the base level up to an LOD of 0.5, just as with sharp mipmaps.
+    bool sharpenMM = fContext->priv().options().fSharpenMipmappedTextures ||
+                     sampling.mipmap == SkMipmapMode::kNearest;
     if (sampling.mipmap != SkMipmapMode::kNone &&
         TiledTextureUtils::CanDisableMipmap(ctm, srcToDst, sharpenMM)) {
         sampling = SkSamplingOptions(sampling.filter);

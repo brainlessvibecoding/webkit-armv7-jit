@@ -399,7 +399,8 @@ std::tuple<bool, size_t> TiledTextureUtils::DrawAsTiledImageRect(
 
         SkSamplingOptions sampling = origSampling;
         if (sampling.mipmap != SkMipmapMode::kNone &&
-            CanDisableMipmap(localToDevice, srcToDst, sharpenMM)) {
+            CanDisableMipmap(localToDevice, srcToDst,
+                             sharpenMM || sampling.mipmap == SkMipmapMode::kNearest)) {
             sampling = SkSamplingOptions(sampling.filter);
         }
 
