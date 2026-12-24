@@ -211,12 +211,6 @@ private:
 
     uint32_t m_negotiationNeededEventId { 0 };
 
-    // The user name fragments that restartIce() asked to replace, until the negotiation did.
-    Vector<String> m_iceUserFragmentsToReplace;
-    Vector<String> localIceUserFragments() const;
-    GUniquePtr<GstStructure> offerOptions(bool iceRestart) const;
-    void localIceUserFragmentsChanged();
-
 #if !RELEASE_LOG_DISABLED
     Timer m_statsLogTimer;
     Seconds m_statsFirstDeliveredTimestamp;

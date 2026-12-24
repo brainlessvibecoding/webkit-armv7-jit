@@ -29,46 +29,24 @@
 #include "SharedBuffer.h"
 #include <gst/webrtc/ice.h>
 #include <gst/webrtc/webrtc.h>
-#include <wtf/Lock.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/glib/GThreadSafeWeakPtr.h>
 #include <wtf/glib/WTFGType.h>
-#include <wtf/text/CString.h>
 #include <wtf/text/WTFString.h>
 
 using namespace WTF;
 using namespace WebCore;
 
-struct IceCredentials {
-    CString ufrag;
-    CString pwd;
-
-    bool isSet() const { return !ufrag.isNull(); }
-    friend bool operator==(const IceCredentials&, const IceCredentials&) = default;
-};
-
-struct IceGeneration {
-    unsigned riceStreamId { 0 };
-    GRefPtr<RiceStream> riceStream;
-    IceCredentials localCredentials;
-    IceCredentials remoteCredentials;
-    bool gatheringStarted { false };
-    bool isConnected { false };
-};
-
 typedef struct _WebKitGstIceStreamPrivate {
+    unsigned streamId;
     GThreadSafeWeakPtr<WebKitGstIceAgent> agent;
-
-    // The media stays on the current generation until the one of an ICE restart has selected a pair. The packets that
-    // the peer sent before it switched as well arrive at the previous one.
-    Lock generationsLock;
-    IceGeneration current WTF_GUARDED_BY_LOCK(generationsLock);
-    std::optional<IceGeneration> next WTF_GUARDED_BY_LOCK(generationsLock);
-    Vector<IceGeneration> previous WTF_GUARDED_BY_LOCK(generationsLock);
-    std::optional<unsigned> typeOfService WTF_GUARDED_BY_LOCK(generationsLock);
-
+    GRefPtr<RiceStream> riceStream;
     GThreadSafeWeakPtr<GstWebRTCICETransport> rtpTransport;
     GThreadSafeWeakPtr<GstWebRTCICETransport> rtcpTransport;
+    bool haveLocalCredentials { false };
+    bool haveRemoteCredentials { false };
+    bool gatheringRequested { false };
+    bool gatheringStarted { false };
 } WebKitGstIceStreamPrivate;
 
 typedef struct _WebKitGstIceStream {
@@ -84,54 +62,6 @@ GST_DEBUG_CATEGORY(webkit_webrtc_ice_stream_debug);
 #define GST_CAT_DEFAULT webkit_webrtc_ice_stream_debug
 
 WEBKIT_DEFINE_TYPE_WITH_CODE(WebKitGstIceStream, webkit_gst_webrtc_ice_stream, GST_TYPE_WEBRTC_ICE_STREAM, GST_DEBUG_CATEGORY_INIT(webkit_webrtc_ice_stream_debug, "webkitwebrtcricestream", 0, "WebRTC ICE stream"))
-
-static GRefPtr<RiceStream> findRiceStream(const WebKitGstIceStream* stream, unsigned riceStreamId)
-{
-    auto priv = stream->priv;
-    Locker locker { priv->generationsLock };
-    if (priv->current.riceStreamId == riceStreamId)
-        return priv->current.riceStream;
-    if (priv->next && priv->next->riceStreamId == riceStreamId)
-        return priv->next->riceStream;
-    for (auto& generation : priv->previous) {
-        if (generation.riceStreamId == riceStreamId)
-            return generation.riceStream;
-    }
-    return nullptr;
-}
-
-bool webkitGstWebRTCIceStreamHasRiceStream(const WebKitGstIceStream* stream, unsigned riceStreamId)
-{
-    return findRiceStream(stream, riceStreamId);
-}
-
-bool webkitGstWebRTCIceStreamIsLatestRiceStream(const WebKitGstIceStream* stream, unsigned riceStreamId)
-{
-    auto priv = stream->priv;
-    Locker locker { priv->generationsLock };
-    return (priv->next ? priv->next->riceStreamId : priv->current.riceStreamId) == riceStreamId;
-}
-
-Vector<unsigned> webkitGstWebRTCIceStreamGetRiceStreamIds(const WebKitGstIceStream* stream)
-{
-    auto priv = stream->priv;
-    Locker locker { priv->generationsLock };
-    Vector<unsigned> ids { priv->current.riceStreamId };
-    if (priv->next)
-        ids.append(priv->next->riceStreamId);
-    for (auto& generation : priv->previous)
-        ids.append(generation.riceStreamId);
-    return ids;
-}
-
-void webkitGstWebRTCIceStreamForgetRiceStream(const WebKitGstIceStream* stream, unsigned riceStreamId)
-{
-    auto priv = stream->priv;
-    Locker locker { priv->generationsLock };
-    priv->previous.removeFirstMatching([&](auto& generation) {
-        return generation.riceStreamId == riceStreamId;
-    });
-}
 
 GstWebRTCICETransport* webkitGstWebRTCIceStreamFindTransport(GstWebRTCICEStream* ice, GstWebRTCICEComponent component)
 {
@@ -161,11 +91,8 @@ GstWebRTCICETransport* webkitGstWebRTCIceStreamFindTransport(GstWebRTCICEStream*
     return nullptr;
 }
 
-void webkitGstWebRTCIceStreamGatheringDone(const WebKitGstIceStream* ice, unsigned riceStreamId)
+void webkitGstWebRTCIceStreamGatheringDone(const WebKitGstIceStream* ice)
 {
-    if (!webkitGstWebRTCIceStreamIsLatestRiceStream(ice, riceStreamId))
-        return;
-
     auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(ice);
     if (auto transport = stream->priv->rtpTransport.get())
         gst_webrtc_ice_transport_gathering_state_change(GST_WEBRTC_ICE_TRANSPORT(transport.get()), GST_WEBRTC_ICE_GATHERING_STATE_COMPLETE);
@@ -173,71 +100,23 @@ void webkitGstWebRTCIceStreamGatheringDone(const WebKitGstIceStream* ice, unsign
         gst_webrtc_ice_transport_gathering_state_change(GST_WEBRTC_ICE_TRANSPORT(transport.get()), GST_WEBRTC_ICE_GATHERING_STATE_COMPLETE);
 }
 
-void webkitGstWebRTCIceStreamAddLocalGatheredCandidate(const WebKitGstIceStream* ice, unsigned riceStreamId, const RiceGatheredCandidate& candidate)
-{
-    GST_DEBUG_OBJECT(ice, "Local candidate gathered for stream %u on component %zu", riceStreamId, candidate.candidate.component_id);
-    if (auto riceStream = findRiceStream(ice, riceStreamId))
-        rice_stream_add_local_gathered_candidate(riceStream.get(), &candidate);
-}
-
-void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream* ice, unsigned riceStreamId, const RiceAgentSelectedPair& pair)
+void webkitGstWebRTCIceStreamAddLocalGatheredCandidate(const WebKitGstIceStream* ice, const RiceGatheredCandidate& candidate)
 {
     auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(ice);
-    auto priv = stream->priv;
-    std::optional<unsigned> replacedStreamId;
-    {
-        Locker locker { priv->generationsLock };
-        if (priv->next && priv->next->riceStreamId == riceStreamId) {
-            GST_DEBUG_OBJECT(ice, "ICE restarted, stream %u replaces %u", riceStreamId, priv->current.riceStreamId);
-            replacedStreamId = priv->current.riceStreamId;
-            priv->previous.append(std::exchange(priv->current, WTF::move(*priv->next)));
-            priv->next = std::nullopt;
-            priv->current.isConnected = true;
-        } else if (priv->current.riceStreamId != riceStreamId)
-            return;
-    }
+    GST_DEBUG_OBJECT(ice, "Local candidate gathered for stream %u on component %zu", stream->priv->streamId, candidate.candidate.component_id);
+    rice_stream_add_local_gathered_candidate(stream->priv->riceStream.get(), &candidate);
+}
 
-    auto transport = priv->rtpTransport.get();
-    if (transport)
+void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream* ice, const RiceAgentSelectedPair& pair)
+{
+    auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(ice);
+    if (auto transport = stream->priv->rtpTransport.get())
         webkitGstWebRTCIceTransportNewSelectedPair(WEBKIT_GST_WEBRTC_ICE_TRANSPORT(transport.get()), pair);
-
-    if (!replacedStreamId)
-        return;
-
-    if (transport)
-        gst_webrtc_ice_transport_connection_state_change(transport.get(), GST_WEBRTC_ICE_CONNECTION_STATE_CONNECTED);
-    if (auto agent = priv->agent.get())
-        webkitGstWebRTCIceAgentRetireRiceStream(agent.get(), ice, *replacedStreamId);
 }
 
-// During an ICE restart the state of the transport is the one of the generation that carries the media as long as it is
-// connected, unless the restart fails.
-static bool shouldReportComponentState(WebKitGstIceStreamPrivate* priv, unsigned riceStreamId, RiceComponentConnectionState& state)
-{
-    Locker locker { priv->generationsLock };
-    if (priv->next && priv->next->riceStreamId == riceStreamId) {
-        // The new pair reports that it is connected.
-        if (state == RICE_COMPONENT_CONNECTION_STATE_CONNECTED)
-            return false;
-        return state == RICE_COMPONENT_CONNECTION_STATE_FAILED || !priv->current.isConnected;
-    }
-
-    if (priv->current.riceStreamId != riceStreamId)
-        return false;
-
-    priv->current.isConnected = state == RICE_COMPONENT_CONNECTION_STATE_CONNECTED;
-    if (state == RICE_COMPONENT_CONNECTION_STATE_FAILED && priv->next && priv->next->localCredentials.isSet() && priv->next->remoteCredentials.isSet())
-        state = RICE_COMPONENT_CONNECTION_STATE_CONNECTING;
-    return true;
-}
-
-void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream* ice, unsigned riceStreamId, const RiceAgentComponentStateChange& change)
+void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream* ice, const RiceAgentComponentStateChange& change)
 {
     auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(ice);
-    auto componentState = change.state;
-    if (!shouldReportComponentState(stream->priv, riceStreamId, componentState))
-        return;
-
     auto transport = stream->priv->rtpTransport.get();
     if (!transport) [[unlikely]] {
         GST_WARNING_OBJECT(ice, "No transport!");
@@ -246,7 +125,7 @@ void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream* ice
 
     ASCIILiteral state;
     GstWebRTCICEConnectionState gstState;
-    switch (componentState) {
+    switch (change.state) {
     case RICE_COMPONENT_CONNECTION_STATE_NEW:
         gstState = GST_WEBRTC_ICE_CONNECTION_STATE_NEW;
         state = "new"_s;
@@ -272,30 +151,16 @@ void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream* ice
 static gboolean webkitGstWebRTCIceStreamGatherCandidates(GstWebRTCICEStream* ice)
 {
     auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(ice);
+    if (stream->priv->gatheringStarted) {
+        GST_DEBUG_OBJECT(ice, "Candidates were already gathered");
+        return TRUE;
+    }
+
     auto agent = stream->priv->agent.get();
     if (!agent)
         return FALSE;
 
-    unsigned riceStreamId;
-    GRefPtr<RiceStream> riceStream;
-    std::optional<unsigned> typeOfService;
-    {
-        Locker locker { stream->priv->generationsLock };
-        auto& generation = stream->priv->next ? *stream->priv->next : stream->priv->current;
-        if (generation.gatheringStarted) {
-            GST_DEBUG_OBJECT(ice, "Candidates were already gathered");
-            return TRUE;
-        }
-
-        // The peer restarts ICE, our credentials come with the answer.
-        if (stream->priv->next && !generation.localCredentials.isSet())
-            return TRUE;
-
-        generation.gatheringStarted = true;
-        riceStreamId = generation.riceStreamId;
-        riceStream = generation.riceStream;
-        typeOfService = stream->priv->typeOfService;
-    }
+    stream->priv->gatheringStarted = true;
 
     if (auto transport = stream->priv->rtpTransport.get())
         gst_webrtc_ice_transport_gathering_state_change(transport.get(), GST_WEBRTC_ICE_GATHERING_STATE_GATHERING);
@@ -303,9 +168,7 @@ static gboolean webkitGstWebRTCIceStreamGatherCandidates(GstWebRTCICEStream* ice
     if (auto transport = stream->priv->rtcpTransport.get())
         gst_webrtc_ice_transport_gathering_state_change(transport.get(), GST_WEBRTC_ICE_GATHERING_STATE_GATHERING);
 
-    auto gatherResult = webkitGstWebRTCIceAgentGatherSocketAddresses(agent.get(), riceStreamId);
-    if (typeOfService)
-        webkitGstWebRTCIceAgentSetTypeOfService(agent.get(), riceStreamId, *typeOfService);
+    auto gatherResult = webkitGstWebRTCIceAgentGatherSocketAddresses(agent.get(), ice->stream_id);
 
     Vector<GUniquePtr<RiceAddress>> riceAddresses;
     Vector<RiceTransportType> riceTransports;
@@ -350,7 +213,7 @@ static gboolean webkitGstWebRTCIceStreamGatherCandidates(GstWebRTCICEStream* ice
     auto turnAddressDataStorage = turnAddressValues.span();
     auto turnConfigDataStorage = turnConfigValues.span();
 
-    GRefPtr component = adoptGRef(rice_stream_get_component(riceStream.get(), 1));
+    GRefPtr component = adoptGRef(rice_stream_get_component(stream->priv->riceStream.get(), 1));
     auto error = rice_component_gather_candidates(component.get(), riceAddressValues.size(), addressDataStorage.data(), riceTransportStorage.data(), turnAddressDataStorage.size(), turnAddressDataStorage.data(), turnConfigDataStorage.data());
     webkitGstWebRTCIceAgentWakeup(agent.get());
     return (error == RICE_ERROR_SUCCESS || error == RICE_ERROR_ALREADY_IN_PROGRESS);
@@ -361,12 +224,9 @@ bool webkitGstWebRTCIceStreamGatherCandidates(WebKitGstIceStream* stream)
     return webkitGstWebRTCIceStreamGatherCandidates(GST_WEBRTC_ICE_STREAM(stream));
 }
 
-void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream, unsigned riceStreamId, WebCore::RTCIceProtocol protocol, String&& from, String&& to, std::span<const uint8_t> data)
+void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream, WebCore::RTCIceProtocol protocol, String&& from, String&& to, std::span<const uint8_t> data)
 {
     GST_TRACE_OBJECT(stream, "Received %zu bytes", data.size());
-    auto riceStream = findRiceStream(stream, riceStreamId);
-    if (!riceStream) [[unlikely]]
-        return;
 
     RiceTransportType transport = fromRTCIceProtocol(protocol);
     auto riceFrom = riceAddressFromString(from);
@@ -382,7 +242,7 @@ void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream
 
     // We do rtcp muxing into rtp, so the component ID is always 1.
     size_t componentId = 1;
-    rice_stream_handle_incoming_data(riceStream.get(), componentId, transport, riceFrom.get(),
+    rice_stream_handle_incoming_data(stream->priv->riceStream.get(), componentId, transport, riceFrom.get(),
         riceTo.get(), data.data(), data.size(), now.nanoseconds(), &result);
 
     if (result.handled) {
@@ -398,14 +258,14 @@ void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream
             GRefPtr buffer = adoptGRef(gst_buffer_new_memdup(result.data.ptr, result.data.size));
             webkitGstWebRTCIceTransportHandleIncomingData(WEBKIT_GST_WEBRTC_ICE_TRANSPORT(transport.get()), WTF::move(buffer));
         } else
-            GST_WARNING_OBJECT(stream, "No RTP transport found for stream %u", riceStreamId);
+            GST_WARNING_OBJECT(stream, "No RTP transport found for stream %u", stream->priv->streamId);
     }
 
     if (!result.have_more_data)
         return;
 
     gsize dataSize;
-    auto recvData = rice_stream_poll_recv(riceStream.get(), &componentId, &dataSize);
+    auto recvData = rice_stream_poll_recv(stream->priv->riceStream.get(), &componentId, &dataSize);
     while (recvData) {
         // librice numbers the components as ICE does, from 1 for RTP; GStreamer's enumeration starts at 0.
         auto component = componentId == 2 ? GST_WEBRTC_ICE_COMPONENT_RTCP : GST_WEBRTC_ICE_COMPONENT_RTP;
@@ -419,19 +279,15 @@ void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream* stream
             recvData, reinterpret_cast<GDestroyNotify>(rice_free_data)));
         webkitGstWebRTCIceTransportHandleIncomingData(WEBKIT_GST_WEBRTC_ICE_TRANSPORT(transport.get()), WTF::move(buffer));
 
-        recvData = rice_stream_poll_recv(riceStream.get(), &componentId, &dataSize);
+        recvData = rice_stream_poll_recv(stream->priv->riceStream.get(), &componentId, &dataSize);
         auto agent = stream->priv->agent.get();
         if (agent) [[likely]]
             webkitGstWebRTCIceAgentWakeup(agent.get());
     }
 }
 
-void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream* stream, unsigned riceStreamId, unsigned componentId, WebCore::RTCIceProtocol protocol, String&& from, String&& to, String&& socket)
+void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream* stream, unsigned componentId, WebCore::RTCIceProtocol protocol, String&& from, String&& to, String&& socket)
 {
-    auto riceStream = findRiceStream(stream, riceStreamId);
-    if (!riceStream) [[unlikely]]
-        return;
-
     RiceTransportType transport = fromRTCIceProtocol(protocol);
     auto riceFrom = riceAddressFromString(from);
     auto riceTo = riceAddressFromString(to);
@@ -440,92 +296,32 @@ void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream* str
     if (!socket.isEmpty())
         riceSocket = riceAddressFromString(socket);
     auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
-    rice_stream_handle_allocated_socket(riceStream.get(), componentId, transport, riceFrom.get(), riceTo.get(), riceSocket.release(), now.nanoseconds());
+    rice_stream_handle_allocated_socket(stream->priv->riceStream.get(), componentId, transport, riceFrom.get(), riceTo.get(), riceSocket.release(), now.nanoseconds());
 }
 
-GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream* stream)
+const GRefPtr<RiceStream>& webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream* stream)
 {
-    Locker locker { stream->priv->generationsLock };
-    return stream->priv->current.riceStream;
+    return stream->priv->riceStream;
 }
 
-GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStreamForRemoteCandidates(WebKitGstIceStream* stream)
+void webkitGstWebRTCIceStreamSetLocalCredentials(WebKitGstIceStream* stream, const String& ufrag, const String& pwd)
 {
-    Locker locker { stream->priv->generationsLock };
-    if (stream->priv->next && stream->priv->next->remoteCredentials.isSet())
-        return stream->priv->next->riceStream;
-    return stream->priv->current.riceStream;
+    GUniquePtr<RiceCredentials> credentials(rice_credentials_new(ufrag.ascii().data(), pwd.ascii().data()));
+    rice_stream_set_local_credentials(stream->priv->riceStream.get(), credentials.get());
+
+    stream->priv->haveLocalCredentials = true;
+    if (stream->priv->haveRemoteCredentials && stream->priv->gatheringRequested)
+        webkitGstWebRTCIceStreamGatherCandidates(GST_WEBRTC_ICE_STREAM(stream));
 }
 
-static bool setCredentials(WebKitGstIceStream* stream, IceCredentials IceGeneration::* side, void (*setRiceCredentials)(RiceStream*, const RiceCredentials*), const char* ufrag, const char* pwd)
+void webkitGstWebRTCIceStreamSetRemoteCredentials(WebKitGstIceStream* stream, const String& ufrag, const String& pwd)
 {
-    auto priv = stream->priv;
-    auto agent = priv->agent.get();
-    if (!agent || !ufrag || !pwd)
-        return false;
+    GUniquePtr<RiceCredentials> credentials(rice_credentials_new(ufrag.ascii().data(), pwd.ascii().data()));
+    rice_stream_set_remote_credentials(stream->priv->riceStream.get(), credentials.get());
 
-    IceCredentials credentials { CString { unsafeSpan(ufrag) }, CString { unsafeSpan(pwd) } };
-    std::optional<unsigned> abandonedStreamId;
-    {
-        Locker locker { priv->generationsLock };
-        auto* generation = &priv->current;
-        if ((priv->current.*side).isSet()) {
-            bool isCurrent = priv->current.*side == credentials;
-            if (priv->next && ((*priv->next).*side).isSet()) {
-                if ((*priv->next).*side == credentials)
-                    return true;
-
-                // Either the restart was given up, or it is restarted itself.
-                abandonedStreamId = priv->next->riceStreamId;
-                priv->next = std::nullopt;
-            }
-
-            if (!isCurrent) {
-                if (!priv->next) {
-                    auto riceStream = webkitGstWebRTCIceAgentCreateRiceStream(agent.get());
-                    auto riceStreamId = static_cast<unsigned>(rice_stream_get_id(riceStream.get()));
-                    GST_DEBUG_OBJECT(stream, "Restarting ICE with stream %u", riceStreamId);
-                    priv->next = IceGeneration { riceStreamId, WTF::move(riceStream), { }, { }, false, false };
-                }
-                generation = &*priv->next;
-            } else
-                generation = nullptr;
-        }
-
-        if (generation) {
-            GUniquePtr<RiceCredentials> riceCredentials(rice_credentials_new(credentials.ufrag.data(), credentials.pwd.data()));
-            setRiceCredentials(generation->riceStream.get(), riceCredentials.get());
-            generation->*side = WTF::move(credentials);
-        }
-    }
-
-    if (abandonedStreamId)
-        webkitGstWebRTCIceAgentFinalizeRiceStream(agent.get(), *abandonedStreamId);
-    return true;
-}
-
-bool webkitGstWebRTCIceStreamSetLocalCredentials(WebKitGstIceStream* stream, const char* ufrag, const char* pwd)
-{
-    return setCredentials(stream, &IceGeneration::localCredentials, rice_stream_set_local_credentials, ufrag, pwd);
-}
-
-bool webkitGstWebRTCIceStreamSetRemoteCredentials(WebKitGstIceStream* stream, const char* ufrag, const char* pwd)
-{
-    return setCredentials(stream, &IceGeneration::remoteCredentials, rice_stream_set_remote_credentials, ufrag, pwd);
-}
-
-void webkitGstWebRTCIceStreamSetTypeOfService(WebKitGstIceStream* stream, unsigned typeOfService)
-{
-    {
-        Locker locker { stream->priv->generationsLock };
-        stream->priv->typeOfService = typeOfService;
-    }
-
-    auto agent = stream->priv->agent.get();
-    if (!agent)
-        return;
-    for (auto riceStreamId : webkitGstWebRTCIceStreamGetRiceStreamIds(stream))
-        webkitGstWebRTCIceAgentSetTypeOfService(agent.get(), riceStreamId, typeOfService);
+    stream->priv->haveRemoteCredentials = true;
+    if (stream->priv->haveLocalCredentials && stream->priv->gatheringRequested)
+        webkitGstWebRTCIceStreamGatherCandidates(GST_WEBRTC_ICE_STREAM(stream));
 }
 
 bool webkitGstWebRTCIceStreamGetSelectedPair(WebKitGstIceStream* stream, GstWebRTCICECandidateStats** localStats, GstWebRTCICECandidateStats** remoteStats)
@@ -551,12 +347,9 @@ WebKitGstIceStream* webkitGstWebRTCCreateIceStream(WebKitGstIceAgent* agent, GRe
 
     gst_object_ref_sink(stream);
 
+    stream->priv->streamId = streamId;
     stream->priv->agent.reset(agent);
-    {
-        Locker locker { stream->priv->generationsLock };
-        stream->priv->current.riceStreamId = streamId;
-        stream->priv->current.riceStream = WTF::move(riceStream);
-    }
+    stream->priv->riceStream = WTF::move(riceStream);
     return stream;
 }
 

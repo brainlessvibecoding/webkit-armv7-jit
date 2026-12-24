@@ -467,64 +467,14 @@ bool GStreamerMediaEndpoint::setConfiguration(MediaEndpointConfiguration& config
     return true;
 }
 
-static GstWebRTCSignalingState fetchSignalingState(GstElement* webrtcBin)
-{
-    GstWebRTCSignalingState state;
-    g_object_get(webrtcBin, "signaling-state", &state, nullptr);
-#ifndef GST_DISABLE_GST_DEBUG
-    auto desc = GMallocString::unsafeAdoptFromUTF8(g_enum_to_string(GST_TYPE_WEBRTC_SIGNALING_STATE, state));
-    GST_DEBUG_OBJECT(webrtcBin, "Signaling state set to %s", desc.utf8());
-#endif
-    return state;
-}
-
 void GStreamerMediaEndpoint::restartIce()
 {
     if (isStopped())
         return;
 
-    // https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-restartice
     GST_DEBUG_OBJECT(m_pipeline.get(), "restarting ICE");
-    m_iceUserFragmentsToReplace = localIceUserFragments();
-    if (!m_iceUserFragmentsToReplace.isEmpty())
-        onNegotiationNeeded();
-}
-
-Vector<String> GStreamerMediaEndpoint::localIceUserFragments() const
-{
-    Vector<String> result;
-    for (auto name : { "current-local-description"_s, "pending-local-description"_s }) {
-        GUniqueOutPtr<GstWebRTCSessionDescription> description;
-        g_object_get(m_webrtcBin.get(), name.characters(), &description.outPtr(), nullptr);
-        if (!description)
-            continue;
-
-        for (unsigned i = 0; i < gst_sdp_message_medias_len(description->sdp); i++) {
-            auto fragment = String::fromUTF8(gst_sdp_media_get_attribute_val(gst_sdp_message_get_media(description->sdp, i), "ice-ufrag"));
-            if (!fragment.isEmpty())
-                result.appendIfNotContains(WTF::move(fragment));
-        }
-    }
-    return result;
-}
-
-GUniquePtr<GstStructure> GStreamerMediaEndpoint::offerOptions(bool iceRestart) const
-{
-    return GUniquePtr<GstStructure>(gst_structure_new("webrtcbin-offer-options", "ice-restart", G_TYPE_BOOLEAN, iceRestart || !m_iceUserFragmentsToReplace.isEmpty(), nullptr));
-}
-
-void GStreamerMediaEndpoint::localIceUserFragmentsChanged()
-{
-    if (m_iceUserFragmentsToReplace.isEmpty() || fetchSignalingState(m_webrtcBin.get()) != GST_WEBRTC_SIGNALING_STATE_STABLE)
-        return;
-
-    auto fragments = localIceUserFragments();
-    if (fragments.containsIf([&](auto& fragment) { return m_iceUserFragmentsToReplace.contains(fragment); })) {
-        // This negotiation was another one, or the offer was rolled back.
-        onNegotiationNeeded();
-        return;
-    }
-    m_iceUserFragmentsToReplace.clear();
+    // WIP: https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/4611
+    // We should re-initiate negotiation with the ice-restart offer option set to true.
 }
 
 static std::optional<std::pair<RTCSdpType, String>> fetchDescription(GstElement* webrtcBin, ASCIILiteral name)
@@ -548,6 +498,17 @@ static std::optional<std::pair<RTCSdpType, String>> fetchDescription(GstElement*
 
     auto sdpString = GMallocString::unsafeAdoptFromUTF8(gst_sdp_message_as_text(description->sdp));
     return { { fromSessionDescriptionType(*description.get()), sdpString.span() } };
+}
+
+static GstWebRTCSignalingState fetchSignalingState(GstElement* webrtcBin)
+{
+    GstWebRTCSignalingState state;
+    g_object_get(webrtcBin, "signaling-state", &state, nullptr);
+#ifndef GST_DISABLE_GST_DEBUG
+    auto desc = GMallocString::unsafeAdoptFromUTF8(g_enum_to_string(GST_TYPE_WEBRTC_SIGNALING_STATE, state));
+    GST_DEBUG_OBJECT(webrtcBin, "Signaling state set to %s", desc.utf8());
+#endif
+    return state;
 }
 
 enum class GatherSignalingState : bool { No, Yes };
@@ -829,7 +790,7 @@ void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* 
         case GST_WEBRTC_SIGNALING_STATE_HAVE_LOCAL_OFFER:
         case GST_WEBRTC_SIGNALING_STATE_HAVE_REMOTE_PRANSWER: {
             GST_DEBUG_OBJECT(m_pipeline.get(), "Empty local description, generating an offer");
-            g_signal_emit_by_name(m_webrtcBin.get(), "create-offer", offerOptions(false).get(), promise);
+            g_signal_emit_by_name(m_webrtcBin.get(), "create-offer", nullptr, promise);
             auto result = gst_promise_wait(promise);
             const auto reply = gst_promise_get_reply(promise);
             if (result != GST_PROMISE_RESULT_REPLIED || (reply && gst_structure_has_field(reply, "error"))) {
@@ -964,7 +925,6 @@ void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* 
             maxMessageSize = static_cast<double>(maxMessageSizeValue);
         }
 
-        localIceUserFragmentsChanged();
         peerConnectionBackend->setLocalDescriptionSucceeded(WTF::move(descriptions), WTF::move(transceiverStates), transport ? makeUnique<GStreamerSctpTransportBackend>(WTF::move(transport)) : nullptr, maxMessageSize);
     }, [protectedThis = Ref(*this), this](const GError* error) {
         if (protectedThis->isStopped())
@@ -1109,7 +1069,6 @@ void GStreamerMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
             maxMessageSize = static_cast<double>(maxMessageSizeValue);
         }
 
-        localIceUserFragmentsChanged();
         peerConnectionBackend->setRemoteDescriptionSucceeded(WTF::move(descriptions), WTF::move(transceiverStates), transport ? makeUnique<GStreamerSctpTransportBackend>(WTF::move(transport)) : nullptr, maxMessageSize);
     }, [protectedThis = Ref(*this), this](const GError* error) {
         if (protectedThis->isStopped())
@@ -1569,7 +1528,7 @@ void GStreamerMediaEndpoint::doCreateOffer(const RTCOfferOptions& options)
 {
     // https://gitlab.freedesktop.org/gstreamer/gst-plugins-bad/-/merge_requests/1877
     // FIXME: Plumb options.voiceActivityDetection.
-    initiate(true, offerOptions(options.iceRestart).release());
+    initiate(true, gst_structure_new("webrtcbin-offer-options", "ice-restart", G_TYPE_BOOLEAN, options.iceRestart, nullptr));
 }
 
 void GStreamerMediaEndpoint::doCreateAnswer()

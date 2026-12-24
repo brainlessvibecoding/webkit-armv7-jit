@@ -45,28 +45,19 @@ WebKitGstIceStream* webkitGstWebRTCCreateIceStream(WebKitGstIceAgent*, GRefPtr<R
 
 GstWebRTCICETransport* webkitGstWebRTCIceStreamFindTransport(GstWebRTCICEStream*, GstWebRTCICEComponent);
 
-// An ICE restart gives the stream another librice stream, with its own ID, credentials, candidates and sockets.
-bool webkitGstWebRTCIceStreamHasRiceStream(const WebKitGstIceStream*, unsigned riceStreamId);
-bool webkitGstWebRTCIceStreamIsLatestRiceStream(const WebKitGstIceStream*, unsigned riceStreamId);
-Vector<unsigned> webkitGstWebRTCIceStreamGetRiceStreamIds(const WebKitGstIceStream*);
-void webkitGstWebRTCIceStreamForgetRiceStream(const WebKitGstIceStream*, unsigned riceStreamId);
+void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream*, WebCore::RTCIceProtocol, String&&, String&&, std::span<const uint8_t>);
+void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream*, unsigned, WebCore::RTCIceProtocol, String&&, String&&, String&&);
 
-void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream*, unsigned riceStreamId, WebCore::RTCIceProtocol, String&&, String&&, std::span<const uint8_t>);
-void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream*, unsigned riceStreamId, unsigned componentId, WebCore::RTCIceProtocol, String&&, String&&, String&&);
-
-// The one that carries the media, and the one that the candidates of the peer belong to.
-GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream*);
-GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStreamForRemoteCandidates(WebKitGstIceStream*);
-bool webkitGstWebRTCIceStreamSetLocalCredentials(WebKitGstIceStream*, const char* ufrag, const char* pwd);
-bool webkitGstWebRTCIceStreamSetRemoteCredentials(WebKitGstIceStream*, const char* ufrag, const char* pwd);
-void webkitGstWebRTCIceStreamSetTypeOfService(WebKitGstIceStream*, unsigned);
+const GRefPtr<RiceStream>& webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream*);
+void webkitGstWebRTCIceStreamSetLocalCredentials(WebKitGstIceStream*, const String& ufrag, const String& pwd);
+void webkitGstWebRTCIceStreamSetRemoteCredentials(WebKitGstIceStream*, const String& ufrag, const String& pwd);
 bool webkitGstWebRTCIceStreamGatherCandidates(WebKitGstIceStream*);
-void webkitGstWebRTCIceStreamGatheringDone(const WebKitGstIceStream*, unsigned riceStreamId);
+void webkitGstWebRTCIceStreamGatheringDone(const WebKitGstIceStream*);
 
 
-void webkitGstWebRTCIceStreamAddLocalGatheredCandidate(const WebKitGstIceStream*, unsigned riceStreamId, const RiceGatheredCandidate&);
-void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream*, unsigned riceStreamId, const RiceAgentSelectedPair&);
-void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream*, unsigned riceStreamId, const RiceAgentComponentStateChange&);
+void webkitGstWebRTCIceStreamAddLocalGatheredCandidate(const WebKitGstIceStream*, const RiceGatheredCandidate&);
+void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream*, const RiceAgentSelectedPair&);
+void webkitGstWebRTCIceStreamComponentStateChanged(const WebKitGstIceStream*, const RiceAgentComponentStateChange&);
 bool webkitGstWebRTCIceStreamGetSelectedPair(WebKitGstIceStream*, GstWebRTCICECandidateStats**, GstWebRTCICECandidateStats**);
 
 #endif // USE(GSTREAMER_WEBRTC) && USE(LIBRICE)
