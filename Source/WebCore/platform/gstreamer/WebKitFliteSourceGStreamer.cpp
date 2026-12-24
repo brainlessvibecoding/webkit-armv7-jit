@@ -90,7 +90,7 @@ static FunctionType loadFliteFunction(const char* library, const char* name)
     void* handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
     auto function = handle ? reinterpret_cast<FunctionType>(dlsym(handle, name)) : nullptr;
     if (!function)
-        GST_WARNING("Unable to load %s from %s: %s", name, library, dlerror());
+        WTFLogAlways("Unable to load %s from %s: %s", name, library, dlerror());
     return function;
 }
 
