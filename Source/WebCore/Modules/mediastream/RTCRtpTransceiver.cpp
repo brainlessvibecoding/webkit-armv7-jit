@@ -111,7 +111,8 @@ void RTCRtpTransceiver::setConnection(RTCPeerConnection& connection)
 
 ExceptionOr<void> RTCRtpTransceiver::stop()
 {
-    if (!m_connection || m_connection->isClosed())
+    RefPtr connection = m_connection.get();
+    if (!connection || connection->isClosed())
         return Exception { ExceptionCode::InvalidStateError, "RTCPeerConnection is closed"_s };
 
     if (m_stopped)
@@ -119,6 +120,11 @@ ExceptionOr<void> RTCRtpTransceiver::stop()
 
     m_stopped = true;
     m_receiver->stop();
+#if USE(GSTREAMER_WEBRTC)
+    // Destroying the sender backend doesn't stop its source, which is part of the pipeline.
+    if (!m_sender->isStopped())
+        connection->protectedBackend()->removeTrack(m_sender);
+#endif
     m_sender->stop();
     if (m_backend)
         m_backend->stop();

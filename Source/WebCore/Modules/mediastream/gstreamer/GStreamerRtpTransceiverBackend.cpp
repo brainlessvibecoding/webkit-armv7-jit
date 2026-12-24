@@ -109,8 +109,10 @@ String GStreamerRtpTransceiverBackend::mid()
 
 void GStreamerRtpTransceiverBackend::stop()
 {
-    // Ideally we should also stop webrtcbin transceivers but it's not supported yet.
+    // Ideally we should also stop webrtcbin transceivers but it's not supported yet. Changing the
+    // direction makes webrtcbin signal that a negotiation is needed.
     m_isStopped = true;
+    setDirection(RTCRtpTransceiverDirection::Inactive);
 }
 
 bool GStreamerRtpTransceiverBackend::stopped() const
