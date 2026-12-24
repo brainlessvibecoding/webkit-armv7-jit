@@ -55,6 +55,8 @@ WTF_DEFINE_GPTR_DELETER(SocketAllocationData, destroySocketAllocationData);
 namespace WebKit {
 using namespace WebCore;
 
+static constexpr unsigned maximumPacketsPerDispatch = 64;
+
 struct RecvSource {
     GSource source;
     Atomic<bool> needsDispatch;
@@ -81,10 +83,7 @@ static gboolean recvSourceDispatch(GSource* base, GSourceFunc callback, gpointer
     // the callback, or just after it can cause another wakeup to occur.
     source->needsDispatch.exchange(false);
 
-    if (callback)
-        callback(data);
-
-    return G_SOURCE_CONTINUE;
+    return callback ? callback(data) : G_SOURCE_CONTINUE;
 }
 
 static void recvSourceWakeup(GSource* base)
@@ -332,6 +331,31 @@ void RiceBackend::finalizeStream(unsigned streamId)
     }
 }
 
+bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
+{
+    RiceIoRecv recv;
+    std::array<uint8_t, 16384> data;
+    rice_sockets_recv(sockets, data.data(), data.size(), &recv);
+    switch (recv.tag) {
+    case RICE_IO_RECV_WOULD_BLOCK:
+        return false;
+    case RICE_IO_RECV_DATA: {
+        auto from = riceAddressToString(recv.data.from);
+        auto to = riceAddressToString(recv.data.to);
+        auto protocol = toRTCIceProtocol(recv.data.transport);
+        if (auto handle = SharedMemoryHandle::createCopy(std::span { data }.first(recv.data.len), SharedMemoryProtection::ReadOnly)) [[likely]]
+            notifyIncomingData(streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(*handle));
+        break;
+    }
+    case RICE_IO_RECV_CLOSED:
+        // Only this TCP connection was closed by its peer, the other sockets of the stream are still in use.
+        rice_sockets_remove_tcp(sockets, recv.closed.to, recv.closed.from);
+        break;
+    }
+    rice_recv_clear(&recv);
+    return true;
+}
+
 void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identifier, unsigned streamId, unsigned minRtpPort, unsigned maxRtpPort, GatherSocketAddressesCallback&& completionHandler)
 {
     HashMap<std::pair<String, RTCIceProtocol>, String> gatheredAddresses;
@@ -432,36 +456,24 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
         if (!sockets)
             return G_SOURCE_REMOVE;
 
-        RiceIoRecv recv;
-        std::array<uint8_t, 16384> data;
-        rice_sockets_recv(sockets.get(), data.data(), data.size(), &recv);
-        switch (recv.tag) {
-        case RICE_IO_RECV_WOULD_BLOCK:
-            break;
-        case RICE_IO_RECV_DATA: {
-            auto from = riceAddressToString(recv.data.from);
-            auto to = riceAddressToString(recv.data.to);
-            auto protocol = toRTCIceProtocol(recv.data.transport);
-            auto handle = SharedMemoryHandle::createCopy(std::span { data }.first(recv.data.len), SharedMemoryProtection::ReadOnly);
-            if (!handle) [[unlikely]]
-                break;
-            backend->notifyIncomingData(sourceData->streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(*handle));
-            break;
+        // rice-io notifies again about a readable socket only after a read of that socket, so read until nothing is left.
+        auto* source = g_main_current_source();
+        for (unsigned i = 0; i < maximumPacketsPerDispatch; i++) {
+            if (!backend->receiveData(sourceData->streamId, sockets.get()))
+                return G_SOURCE_CONTINUE;
+            if (g_source_is_destroyed(source))
+                return G_SOURCE_REMOVE;
         }
-        case RICE_IO_RECV_CLOSED:
-            // Only this TCP connection was closed by its peer, the other sockets of the stream are still in use.
-            rice_sockets_remove_tcp(sockets.get(), recv.closed.to, recv.closed.from);
-            break;
-        }
-        rice_recv_clear(&recv);
+
+        recvSourceWakeup(source);
         return G_SOURCE_CONTINUE;
     }), recvData, reinterpret_cast<GDestroyNotify>(destroyRecvSourceData));
 
-    g_source_attach(source.get(), m_runLoop->mainContext());
     {
         Locker locker { m_socketsLock };
-        m_sockets.add(streamId, SocketData { WTF::move(sockets), WTF::move(source) });
+        m_sockets.add(streamId, SocketData { WTF::move(sockets), source });
     }
+    g_source_attach(source.get(), m_runLoop->mainContext());
     m_udpAddresses.add(streamId, WTF::move(udpAddresses));
 
     completionHandler({ WTF::move(gatheredAddresses), WTF::move(turnAddresses) });

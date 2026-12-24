@@ -108,6 +108,7 @@ private:
 
     RefPtr<RunLoop> m_runLoop;
 
+    bool receiveData(unsigned streamId, RiceSockets*);
     void configureSockets();
 
     struct SocketData {
