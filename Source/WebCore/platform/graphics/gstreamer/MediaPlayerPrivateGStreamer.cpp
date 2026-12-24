@@ -1141,10 +1141,16 @@ MediaPlayerPrivateGStreamer::ChangePipelineStateResult MediaPlayerPrivateGStream
 {
     ASSERT(m_pipeline);
 
-    if (isPausedByViewport() && newState > GST_STATE_PAUSED) {
-        GST_DEBUG_OBJECT(pipeline(), "Saving state for when player becomes visible: %s", gst_element_state_get_name(newState));
-        m_stateToRestoreWhenVisible = newState;
-        return ChangePipelineStateResult::Ok;
+    if (isPausedByViewport()) {
+        // Save requests to play until the player resumes.
+        if (newState > GST_STATE_PAUSED) {
+            GST_DEBUG_OBJECT(pipeline(), "Saving state for when player becomes visible: %s", gst_element_state_get_name(newState));
+            m_stateToRestoreWhenVisible = newState;
+            return ChangePipelineStateResult::Ok;
+        }
+
+        // Any other state change is executed right away.
+        m_stateToRestoreWhenVisible = GST_STATE_VOID_PENDING;
     }
 
     GstState currentState, pending;
@@ -2118,6 +2124,9 @@ void MediaPlayerPrivateGStreamer::notifyPlayerOfMute()
     m_isMuted = isMuted;
     GST_DEBUG_OBJECT(pipeline(), "Notifying player of new mute value: %s", boolForPrinting(isMuted));
     player->muteChanged(m_isMuted);
+
+    if (!m_isMuted)
+        resumeFromViewportPause();
 }
 
 void MediaPlayerPrivateGStreamer::muteChangedCallback(MediaPlayerPrivateGStreamer* player)
@@ -4161,36 +4170,58 @@ void MediaPlayerPrivateGStreamer::setVisibleInViewport(bool isVisible)
     if (!isVisible && allowPlaybackOfInvisibleVideos == "1"_s)
         return;
 
-    if (!m_pipeline)
+    if (!m_pipeline) {
+        if (isVisible)
+            resumeFromViewportPause();
         return;
+    }
 
     RefPtr player = m_player.get();
 
     GST_INFO_OBJECT(m_pipeline.get(), "%s %s player %svisible in viewport", m_isMuted ? "Muted" : "Un-muted", (player && player->isVideoPlayer()) ? "video" : "audio", isVisible ? "" : "no longer ");
-    if ((player && !player->isVideoPlayer()) || !m_isMuted)
+    if (isVisible) {
+        resumeFromViewportPause();
+        return;
+    }
+
+    if ((player && !player->isVideoPlayer()) || !m_isMuted || isPausedByViewport())
         return;
 
-    if (!isVisible && !isPausedByViewport()) {
-        GstState currentState, pendingState;
-        gst_element_get_state(m_pipeline.get(), &currentState, &pendingState, 0);
-        GstState targetState = (pendingState != GST_STATE_VOID_PENDING ? pendingState : currentState);
-        if (targetState == GST_STATE_NULL) {
-            GST_DEBUG_OBJECT(pipeline(), "Pipeline is already in NULL state, no point in suspending the player.");
-            return;
-        }
-        m_stateToRestoreWhenVisible = targetState;
-        GST_DEBUG_OBJECT(pipeline(), "Media element is muted and not visible in viewport, pausing it to save resources. Will resume afterwards to %s state.",
-            gst_element_state_get_name(m_stateToRestoreWhenVisible));
-        gst_element_set_state(m_pipeline.get(), GST_STATE_PAUSED);
-        gst_element_get_state(m_pipeline.get(), &currentState, &pendingState, 0);
-        GST_DEBUG_OBJECT(pipeline(), "Now pipeline is in %s state with %s pending", gst_element_state_get_name(currentState), gst_element_state_get_name(pendingState));
-        m_isPipelinePlaying = false;
-    } else if (isVisible && isPausedByViewport()) {
-        GST_DEBUG_OBJECT(pipeline(), "Element in viewport again, resuming playback via state change to %s.",
-            gst_element_state_get_name(m_stateToRestoreWhenVisible));
-        changePipelineState(m_stateToRestoreWhenVisible);
-        m_stateToRestoreWhenVisible = GST_STATE_VOID_PENDING;
+    GstState currentState, pendingState;
+    gst_element_get_state(m_pipeline.get(), &currentState, &pendingState, 0);
+    GstState actualState = pendingState != GST_STATE_VOID_PENDING ? pendingState : currentState;
+    if (actualState == GST_STATE_NULL) {
+        GST_DEBUG_OBJECT(pipeline(), "Pipeline is already in NULL state, no point in suspending the player.");
+        return;
     }
+
+    m_isPausedByViewport = true;
+    if (actualState <= GST_STATE_PAUSED) {
+        GST_DEBUG_OBJECT(pipeline(), "Pipeline is in %s state, no need to pause it.", gst_element_state_get_name(actualState));
+        return;
+    }
+
+    m_stateToRestoreWhenVisible = actualState;
+    GST_DEBUG_OBJECT(pipeline(), "Media element is muted and not visible in viewport, pausing it to save resources. Will resume afterwards to %s state.",
+        gst_element_state_get_name(m_stateToRestoreWhenVisible));
+    gst_element_set_state(m_pipeline.get(), GST_STATE_PAUSED);
+    gst_element_get_state(m_pipeline.get(), &currentState, &pendingState, 0);
+    GST_DEBUG_OBJECT(pipeline(), "Now pipeline is in %s state with %s pending", gst_element_state_get_name(currentState), gst_element_state_get_name(pendingState));
+    m_isPipelinePlaying = false;
+}
+
+void MediaPlayerPrivateGStreamer::resumeFromViewportPause()
+{
+    if (!isPausedByViewport())
+        return;
+
+    m_isPausedByViewport = false;
+    auto state = std::exchange(m_stateToRestoreWhenVisible, GST_STATE_VOID_PENDING);
+    if (!m_pipeline || state == GST_STATE_VOID_PENDING)
+        return;
+
+    GST_DEBUG_OBJECT(pipeline(), "Element is either unmuted or in viewport again, resuming playback via state change to %s.", gst_element_state_get_name(state));
+    changePipelineState(state);
 }
 
 void MediaPlayerPrivateGStreamer::setPresentationSize(const IntSize& size)

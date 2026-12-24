@@ -408,7 +408,8 @@ protected:
     bool m_areVolumeAndMuteInitialized { false };
 
     // Reflects whether the pipeline was paused due to the HTMLMediaElement being both muted and invisible in the viewport.
-    bool isPausedByViewport() const { return m_stateToRestoreWhenVisible != GST_STATE_VOID_PENDING; };
+    bool isPausedByViewport() const { return m_isPausedByViewport; }
+    void clearStateToRestoreWhenVisible() { m_stateToRestoreWhenVisible = GST_STATE_VOID_PENDING; }
 
 #if USE(TEXTURE_MAPPER)
     OptionSet<TextureMapperFlags> m_textureMapperFlags;
@@ -580,6 +581,7 @@ private:
 #endif
 
     void configureMediaStreamAudioTracks();
+    void resumeFromViewportPause();
     void invalidateCachedPositionOnNextIteration() const;
 
     Atomic<bool> m_isPlayerShuttingDown;
@@ -681,6 +683,7 @@ private:
 
     bool m_didTryToRecoverPlayingState { false };
 
+    bool m_isPausedByViewport { false };
     // The state the pipeline should be set back to after the player becomes visible in the viewport again.
     GstState m_stateToRestoreWhenVisible { GST_STATE_VOID_PENDING };
 
