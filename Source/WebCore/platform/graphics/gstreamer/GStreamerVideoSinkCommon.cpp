@@ -60,8 +60,10 @@ public:
                 m_isFlushing = true;
                 player->sinkTaskQueue().startAborting();
 #if USE(GSTREAMER_GL)
+                if (!player->canKeepCurrentBufferOnFlush()) {
                     GST_DEBUG_OBJECT(pad, "Flushing current buffer in response to %" GST_PTR_FORMAT, info->data);
                     player->flushCurrentBuffer();
+                }
 #endif
             } else
                 GST_DEBUG_OBJECT(pad, "Received FLUSH_START while already flushing, ignoring.");

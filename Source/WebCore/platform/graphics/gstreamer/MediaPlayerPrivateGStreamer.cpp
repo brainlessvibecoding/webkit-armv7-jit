@@ -3675,6 +3675,8 @@ void MediaPlayerPrivateGStreamer::configureAudioDecoder(GstElement* decoder)
 void MediaPlayerPrivateGStreamer::configureVideoDecoder(GstElement* decoder)
 {
     auto name = GMallocString::unsafeAdoptFromUTF8(gst_element_get_name(decoder));
+    // The stateless V4L2 decoders keep their buffer pool through a flush and don't need all its buffers back.
+    m_isUsingStatelessVideoDecoder = startsWith(name.span(), "v4l2sl"_s);
     if (startsWith(name.span(), "v4l2"_s))
         m_videoDecoderPlatform = GstVideoDecoderPlatform::Video4Linux;
     else if (startsWith(name.span(), "imxvpudec"_s))

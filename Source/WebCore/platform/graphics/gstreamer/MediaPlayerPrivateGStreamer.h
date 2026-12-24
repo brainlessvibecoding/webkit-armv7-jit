@@ -225,6 +225,7 @@ public:
     void triggerRepaint(GRefPtr<GstSample>&&);
 #if USE(GSTREAMER_GL)
     void flushCurrentBuffer();
+    bool canKeepCurrentBufferOnFlush() const { return m_isUsingStatelessVideoDecoder; }
 #endif
 
     void handleTextSample(GRefPtr<GstSample>&&, TrackID streamId);
@@ -449,6 +450,7 @@ protected:
 #endif
 
     std::optional<GstVideoDecoderPlatform> m_videoDecoderPlatform;
+    bool m_isUsingStatelessVideoDecoder { false };
 
     TrackIDHashMap<Ref<AudioTrackPrivateGStreamer>> m_audioTracks;
     TrackIDHashMap<Ref<VideoTrackPrivateGStreamer>> m_videoTracks;
