@@ -27,6 +27,7 @@
 #include "GStreamerCommon.h"
 #include "GStreamerMockDeviceProvider.h"
 #include <wtf/SetForScope.h>
+#include <wtf/Threading.h>
 #include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GSpanExtras.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -129,8 +130,15 @@ void GStreamerCaptureDeviceManager::stopMonitor()
 
     auto bus = adoptGRef(gst_device_monitor_get_bus(m_deviceMonitor.get()));
     gst_bus_remove_watch(bus.get());
-    gst_device_monitor_stop(m_deviceMonitor.get());
-    m_deviceMonitor.clear();
+    if (m_isDeviceMonitorStarted) {
+        gst_device_monitor_stop(m_deviceMonitor.get());
+        m_deviceMonitor.clear();
+    } else {
+        // Stopping waits for the device providers which are still starting.
+        Thread::create("Device monitor stop"_s, [monitor = WTF::move(m_deviceMonitor)] {
+            gst_device_monitor_stop(monitor.get());
+        })->detach();
+    }
     m_isDeviceMonitorStarted = false;
 }
 
