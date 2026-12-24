@@ -242,7 +242,8 @@ void MediaPlayerPrivateGStreamer::tearDown(bool clearMediaPlayer)
     }
 
 #if USE(GSTREAMER_GL)
-    if (m_videoDecoderPlatform == GstVideoDecoderPlatform::Video4Linux)
+    // The last frame of a MediaSource video that has ended stays on the page.
+    if (m_videoDecoderPlatform == GstVideoDecoderPlatform::Video4Linux && (clearMediaPlayer || !canKeepCurrentBufferOnFlush()))
         flushCurrentBuffer();
 #endif
 
