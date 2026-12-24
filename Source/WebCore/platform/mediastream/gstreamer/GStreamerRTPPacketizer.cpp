@@ -264,6 +264,9 @@ WEBKIT_DEFINE_ASYNC_DATA_STRUCT(RTPPacketizerHolder)
 
 void GStreamerRTPPacketizer::startUpdatingStats()
 {
+    if (m_statsPadProbeId)
+        return;
+
     GST_DEBUG_OBJECT(m_bin.get(), "Starting buffer monitoring for stats gathering");
     auto holder = createRTPPacketizerHolder();
     holder->packetizer = this;

@@ -450,6 +450,7 @@ void RealtimeOutgoingMediaSourceGStreamer::replaceTrack(const RefPtr<MediaStream
     }
 
     m_track = WTF::move(trackPrivate);
+    m_trackId = m_track->id();
 
     const auto& webrtcSinkPad = pad();
     if (!webrtcSinkPad)

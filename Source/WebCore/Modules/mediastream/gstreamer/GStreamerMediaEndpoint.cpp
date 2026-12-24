@@ -2572,6 +2572,20 @@ void GStreamerMediaEndpoint::collectTransceivers()
     });
 }
 
+GUniquePtr<GstStructure> GStreamerMediaEndpoint::statsFromVideoReceiver(GstElement* bin)
+{
+    auto peerConnectionBackend = this->peerConnectionBackend();
+    if (!peerConnectionBackend)
+        return nullptr;
+
+    for (auto& receiver : peerConnectionBackend->connection().getReceivers()) {
+        auto* source = dynamicDowncast<RealtimeIncomingVideoSourceGStreamer>(receiver.get().track().source());
+        if (source && source->bin() == bin)
+            return GUniquePtr<GstStructure>(gst_structure_copy(source->stats()));
+    }
+    return nullptr;
+}
+
 GUniquePtr<GstStructure> GStreamerMediaEndpoint::preprocessStats(const GRefPtr<GstPad>& pad, const GstStructure* stats)
 {
     ASSERT(isMainThread());
@@ -2610,29 +2624,17 @@ GUniquePtr<GstStructure> GStreamerMediaEndpoint::preprocessStats(const GRefPtr<G
 
             gst_structure_set(result.get(), captureStatsName.characters(), GST_TYPE_STRUCTURE, captureStats.get(), nullptr);
         }
-        for (auto& receiver : peerConnectionBackend->connection().getReceivers()) {
-            auto& track = receiver.get().track();
-            if (!is<RealtimeIncomingVideoSourceGStreamer>(track.source()))
-                continue;
-
-            auto& source = static_cast<RealtimeIncomingVideoSourceGStreamer&>(track.source());
-            const auto* stats = source.stats();
-            if (!stats)
-                continue;
-
-            mergeStructureInAdditionalStats(stats);
-        }
     }
 
-    for (auto& processor : m_trackProcessors.values()) {
+    HashMap<unsigned, GUniquePtr<GstStructure>> inboundStats;
+    for (auto& processor : readyTrackProcessors()) {
         if (pad && pad != processor->pad())
             continue;
 
-        const auto stats = processor->stats();
-        if (!stats)
-            continue;
-
-        mergeStructureInAdditionalStats(stats);
+        if (const auto* stats = processor->stats())
+            inboundStats.set(processor->ssrc(), GUniquePtr<GstStructure>(gst_structure_copy(stats)));
+        else if (auto stats = statsFromVideoReceiver(processor->bin()))
+            inboundStats.set(processor->ssrc(), WTF::move(stats));
     }
 
     bool hasInboundAudioStats = false;
@@ -2651,32 +2653,40 @@ GUniquePtr<GstStructure> GStreamerMediaEndpoint::preprocessStats(const GRefPtr<G
 
         switch (statsType) {
         case GST_WEBRTC_STATS_INBOUND_RTP: {
-            if (auto framesDecoded = gstStructureGet<uint64_t>(additionalStats.get(), "frames-decoded"_s))
-                gst_structure_set(structure.get(), "frames-decoded", G_TYPE_UINT64, *framesDecoded, nullptr);
-            if (auto framesDropped = gstStructureGet<uint64_t>(additionalStats.get(), "frames-dropped"_s))
-                gst_structure_set(structure.get(), "frames-dropped", G_TYPE_UINT64, *framesDropped, nullptr);
-            if (auto frameWidth = gstStructureGet<unsigned>(additionalStats.get(), "frame-width"_s))
-                gst_structure_set(structure.get(), "frame-width", G_TYPE_UINT, *frameWidth, nullptr);
-            if (auto frameHeight = gstStructureGet<unsigned>(additionalStats.get(), "frame-height"_s))
-                gst_structure_set(structure.get(), "frame-height", G_TYPE_UINT, *frameHeight, nullptr);
-            if (auto framesPerSecond = gstStructureGet<double>(additionalStats.get(), "frames-per-second"_s))
-                gst_structure_set(structure.get(), "frames-per-second", G_TYPE_DOUBLE, *framesPerSecond, nullptr);
-            if (auto totalDecodeTime = gstStructureGet<double>(additionalStats.get(), "total-decode-time"_s))
-                gst_structure_set(structure.get(), "total-decode-time", G_TYPE_DOUBLE, *totalDecodeTime, nullptr);
-            if (auto framesReceived = gstStructureGet<uint64_t>(additionalStats.get(), "frames-received"_s))
-                gst_structure_set(structure.get(), "frames-received", G_TYPE_UINT64, *framesReceived, nullptr);
-            if (auto keyFramesDecoded = gstStructureGet<uint64_t>(additionalStats.get(), "key-frames-decoded"_s))
-                gst_structure_set(structure.get(), "key-frames-decoded", G_TYPE_UINT64, *keyFramesDecoded, nullptr);
-            if (auto decoderImplementation = gstStructureGetString(additionalStats.get(), "decoder-implementation"_s))
-                gst_structure_set(structure.get(), "decoder-implementation", G_TYPE_STRING, decoderImplementation.utf8(), nullptr);
-            auto trackIdentifier = gstStructureGetString(additionalStats.get(), "track-identifier"_s);
-            if (!trackIdentifier.isEmpty())
-                gst_structure_set(structure.get(), "track-identifier", G_TYPE_STRING, trackIdentifier.utf8(), nullptr);
             auto kind = gstStructureGetString(structure.get(), "kind"_s);
             if (kind == "audio"_s)
                 hasInboundAudioStats = true;
             else if (kind == "video"_s)
                 hasInboundVideoStats = true;
+
+            auto ssrc = gstStructureGet<unsigned>(structure.get(), "ssrc"_s);
+            if (!ssrc || !inboundStats.isValidKey(*ssrc))
+                break;
+            const auto* additionalStats = inboundStats.get(*ssrc);
+            if (!additionalStats)
+                break;
+
+            if (auto framesDecoded = gstStructureGet<uint64_t>(additionalStats, "frames-decoded"_s))
+                gst_structure_set(structure.get(), "frames-decoded", G_TYPE_UINT64, *framesDecoded, nullptr);
+            if (auto framesDropped = gstStructureGet<uint64_t>(additionalStats, "frames-dropped"_s))
+                gst_structure_set(structure.get(), "frames-dropped", G_TYPE_UINT64, *framesDropped, nullptr);
+            if (auto frameWidth = gstStructureGet<unsigned>(additionalStats, "frame-width"_s))
+                gst_structure_set(structure.get(), "frame-width", G_TYPE_UINT, *frameWidth, nullptr);
+            if (auto frameHeight = gstStructureGet<unsigned>(additionalStats, "frame-height"_s))
+                gst_structure_set(structure.get(), "frame-height", G_TYPE_UINT, *frameHeight, nullptr);
+            if (auto framesPerSecond = gstStructureGet<double>(additionalStats, "frames-per-second"_s))
+                gst_structure_set(structure.get(), "frames-per-second", G_TYPE_DOUBLE, *framesPerSecond, nullptr);
+            if (auto totalDecodeTime = gstStructureGet<double>(additionalStats, "total-decode-time"_s))
+                gst_structure_set(structure.get(), "total-decode-time", G_TYPE_DOUBLE, *totalDecodeTime, nullptr);
+            if (auto framesReceived = gstStructureGet<uint64_t>(additionalStats, "frames-received"_s))
+                gst_structure_set(structure.get(), "frames-received", G_TYPE_UINT64, *framesReceived, nullptr);
+            if (auto keyFramesDecoded = gstStructureGet<uint64_t>(additionalStats, "key-frames-decoded"_s))
+                gst_structure_set(structure.get(), "key-frames-decoded", G_TYPE_UINT64, *keyFramesDecoded, nullptr);
+            if (auto decoderImplementation = gstStructureGetString(additionalStats, "decoder-implementation"_s))
+                gst_structure_set(structure.get(), "decoder-implementation", G_TYPE_STRING, decoderImplementation.utf8(), nullptr);
+            auto trackIdentifier = gstStructureGetString(additionalStats, "track-identifier"_s);
+            if (!trackIdentifier.isEmpty())
+                gst_structure_set(structure.get(), "track-identifier", G_TYPE_STRING, trackIdentifier.utf8(), nullptr);
             break;
         }
         case GST_WEBRTC_STATS_OUTBOUND_RTP: {

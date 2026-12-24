@@ -49,6 +49,7 @@ public:
     bool isDecoding() const { return m_isDecoding; }
     bool isReady() const { return m_isReady.load(); }
     const String& trackId() const { return m_data.trackId; }
+    unsigned ssrc() const { return m_data.ssrc; }
 
 private:
     GStreamerIncomingTrackProcessor();

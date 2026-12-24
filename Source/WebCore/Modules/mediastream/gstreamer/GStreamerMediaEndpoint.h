@@ -117,6 +117,7 @@ public:
     bool handleMessage(GstMessage*);
 
     GUniquePtr<GstStructure> preprocessStats(const GRefPtr<GstPad>&, const GstStructure*);
+    GUniquePtr<GstStructure> statsFromVideoReceiver(GstElement* bin);
 #if !RELEASE_LOG_DISABLED
     void processStatsItem(const GValue*);
 #endif
