@@ -68,7 +68,6 @@ private:
 
     ThreadSafeWeakPtr<RealtimeOutgoingAudioSourceGStreamer> m_source;
     RefPtr<GStreamerDTMFSenderPrivate> m_senderPrivate;
-    bool m_isFirstTone { true };
     bool m_canInsertDTMF { false };
     StringBuilder m_tones;
     size_t m_duration;

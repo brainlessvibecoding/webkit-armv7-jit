@@ -104,9 +104,10 @@ void GStreamerDTMFSenderPrivate::playTone(const RefPtr<RealtimeOutgoingAudioSour
 
     if (tone == ',') {
         GST_DEBUG_OBJECT(element.get(), "Playing silence for 2 seconds");
-        sleep(2_s);
-        m_onTonePlayed();
-        GST_DEBUG_OBJECT(element.get(), "Playing tone %c DONE", tone);
+        RunLoop::mainSingleton().dispatchAfter(2_s, [weakThis = ThreadSafeWeakPtr { *this }] {
+            if (RefPtr self = weakThis.get())
+                self->m_onTonePlayed();
+        });
         return;
     }
 
@@ -174,11 +175,7 @@ void GStreamerDTMFSenderBackend::playTone(const char tone, size_t duration, size
     m_duration = duration;
     m_interToneGap = interToneGap;
 
-    if (m_isFirstTone)
-        m_isFirstTone = false;
-    else
-        sleep(Seconds::fromMilliseconds(interToneGap));
-
+    // RTCDTMFSender waits for the gap between the tones.
     m_senderPrivate->playTone(source, tone, duration);
     m_tones.append(tone);
 }
