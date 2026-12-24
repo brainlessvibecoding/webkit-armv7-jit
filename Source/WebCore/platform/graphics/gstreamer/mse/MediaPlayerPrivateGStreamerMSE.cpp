@@ -277,7 +277,7 @@ bool MediaPlayerPrivateGStreamerMSE::doSeek(const SeekTarget& target, float rate
     m_isEndReached = false;
 
     auto flag = (player->isLooping() && isSegment) ? GST_SEEK_FLAG_SEGMENT : GST_SEEK_FLAG_FLUSH;
-    if (paused() && !m_isEndReached && player->isLooping()) {
+    if ((paused() || isPausedByViewport()) && !m_isEndReached && player->isLooping()) {
         GST_DEBUG_OBJECT(pipeline(), "Segment non-flushing seek attempt not supported on a paused pipeline, enabling flush");
         m_isSegmentSeekAllowed = false;
         flag = GST_SEEK_FLAG_FLUSH;
@@ -662,7 +662,7 @@ bool MediaPlayerPrivateGStreamerMSE::timeIsProgressing() const
     if (!m_mediaSourcePrivate)
         return false;
 
-    bool isPaused = paused();
+    bool isPaused = paused() || isPausedByViewport();
     const auto currentTime = this->currentTime();
     bool hasFutureTime = m_mediaSourcePrivate->hasFutureTime(currentTime);
     bool isProgressing = !isPaused && hasFutureTime;

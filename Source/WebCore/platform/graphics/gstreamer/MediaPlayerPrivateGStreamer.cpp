@@ -519,6 +519,7 @@ void MediaPlayerPrivateGStreamer::pause()
         m_pausedTime = currentTime();
 
     m_playbackRatePausedState = PlaybackRatePausedState::ManuallyPaused;
+    clearStateToRestoreWhenVisible();
     GstState currentState, pendingState;
     gst_element_get_state(m_pipeline.get(), &currentState, &pendingState, 0);
     if (currentState < GST_STATE_PAUSED && pendingState <= GST_STATE_PAUSED)
@@ -543,6 +544,12 @@ bool MediaPlayerPrivateGStreamer::paused() const
     if (m_isEndReached) {
         GST_DEBUG_OBJECT(pipeline(), "Ignoring pause at EOS");
         return true;
+    }
+
+    if (isPausedByViewport() && m_stateToRestoreWhenVisible == GST_STATE_PLAYING) {
+        // HTMLMediaElement calls pause() only for a player which isn't paused.
+        GST_DEBUG_OBJECT(pipeline(), "Paused only until visible in viewport, simulating PLAYING state");
+        return false;
     }
 
     if (m_playbackRatePausedState == PlaybackRatePausedState::RatePaused
@@ -611,7 +618,7 @@ bool MediaPlayerPrivateGStreamer::doSeek(const SeekTarget& target, float rate, b
     }
 
     auto flag = (player->isLooping() && isSegment) ? GST_SEEK_FLAG_SEGMENT : GST_SEEK_FLAG_FLUSH;
-    if (paused() && !m_isEndReached && player->isLooping()) {
+    if ((paused() || isPausedByViewport()) && !m_isEndReached && player->isLooping()) {
         GST_DEBUG_OBJECT(pipeline(), "Segment non-flushing seek attempt not supported on a paused pipeline, enabling flush");
         m_isSegmentSeekAllowed = false;
         flag = GST_SEEK_FLAG_FLUSH;
