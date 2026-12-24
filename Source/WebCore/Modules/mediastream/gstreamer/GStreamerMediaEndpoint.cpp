@@ -2749,12 +2749,12 @@ void GStreamerMediaEndpoint::gatherStatsForLogging()
             return;
 
         auto weakSelf = static_cast<ThreadSafeWeakPtr<GStreamerMediaEndpoint>*>(userData);
-        callOnMainThreadAndWait([weakSelf, reply] {
-            auto self = weakSelf->get();
-            if (!self)
+        callOnMainThread([weakSelf = *weakSelf, reply = GUniquePtr<GstStructure>(gst_structure_copy(reply))] {
+            auto self = weakSelf.get();
+            if (!self || self->isStopped())
                 return;
-            auto stats = self->preprocessStats(nullptr, reply);
-            self->onStatsDelivered(stats.get());
+            if (auto stats = self->preprocessStats(nullptr, reply.get()))
+                self->onStatsDelivered(stats.get());
         });
     }, new ThreadSafeWeakPtr<GStreamerMediaEndpoint> { *this }, reinterpret_cast<GDestroyNotify>(+[](gpointer data) {
         delete static_cast<ThreadSafeWeakPtr<GStreamerMediaEndpoint>*>(data);

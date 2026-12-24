@@ -482,27 +482,22 @@ void GStreamerStatsCollector::gatherStats(StatsCallback&& callback, const GRefPt
     g_signal_emit_by_name(webrtcBin.get(), "get-stats", pad.get(), gst_promise_new_with_change_func([](GstPromise* rawPromise, gpointer userData) mutable {
         auto promise = adoptGRef(rawPromise);
         auto* holder = static_cast<CallbackHolder*>(userData);
-        if (gst_promise_wait(promise.get()) != GST_PROMISE_RESULT_REPLIED) {
-            holder->callback(nullptr);
-            return;
+        GUniquePtr<GstStructure> stats;
+        if (gst_promise_wait(promise.get()) == GST_PROMISE_RESULT_REPLIED) {
+            if (const auto* reply = gst_promise_get_reply(promise.get()))
+                stats.reset(gst_structure_copy(reply));
         }
 
-        const auto* stats = gst_promise_get_reply(promise.get());
-        if (!stats) {
-            holder->callback(nullptr);
-            return;
-        }
-
-        if (gst_structure_has_field(stats, "error")) {
+        if (stats && gst_structure_has_field(stats.get(), "error")) {
             GUniqueOutPtr<GError> error;
-            gst_structure_get(stats, "error", G_TYPE_ERROR, &error.outPtr(), nullptr);
+            gst_structure_get(stats.get(), "error", G_TYPE_ERROR, &error.outPtr(), nullptr);
             GST_WARNING("Unable to get stats, error: %s", error->message);
-            holder->callback(nullptr);
-            return;
+            stats = nullptr;
         }
 
-        callOnMainThreadAndWait([holder, stats] {
-            holder->callback(holder->preprocessCallback(holder->pad, stats));
+        // Don't wait for the main thread here, it might be waiting for another promise, which webrtcbin replies to from this same thread.
+        callOnMainThread([callback = WTF::move(holder->callback), preprocessCallback = WTF::move(holder->preprocessCallback), pad = WTF::move(holder->pad), stats = WTF::move(stats)] mutable {
+            callback(stats ? preprocessCallback(pad, stats.get()) : nullptr);
         });
     }, holder, reinterpret_cast<GDestroyNotify>(destroyCallbackHolder)));
 }
@@ -541,7 +536,7 @@ void GStreamerStatsCollector::getStats(CollectorCallback&& callback, const GRefP
         }
     }
 
-    gatherStats([this, pad = GRefPtr(pad), callback = WTF::move(callback)](auto&& stats) mutable {
+    gatherStats([protectedThis = Ref { *this }, this, pad = GRefPtr(pad), callback = WTF::move(callback)](auto&& stats) mutable {
         if (!stats) {
             callback(nullptr);
             return;
