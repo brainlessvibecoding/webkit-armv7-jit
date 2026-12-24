@@ -469,9 +469,13 @@ void TextureMapperLayer::collectDamageSelf(TextureMapperPaintOptions& options, D
 {
     ASSERT(m_damagePropagationEnabled);
 
-    m_previousLayerRectInGlobalCoordinateSpace = std::nullopt;
+    auto previousLayerRect = std::exchange(m_previousLayerRectInGlobalCoordinateSpace, std::nullopt);
     auto cleanup = WTF::makeScopeExit([&]() {
         m_damageInLayerCoordinateSpace = std::nullopt;
+
+        // The layer painted there in the previous frame and does not paint anymore.
+        if (previousLayerRect && !m_previousLayerRectInGlobalCoordinateSpace)
+            damage.add(*previousLayerRect);
     });
 
     if (!m_state.visible || !m_state.contentsVisible)
@@ -1382,7 +1386,11 @@ void TextureMapperLayer::setSize(const FloatSize& size)
         m_state.size = size;
         // An invisible layer keeps its damage until it is shown. What it has is limited to the old size.
         m_damageInLayerCoordinateSpace = std::nullopt;
-        damageWholeLayerIncludingItsRectFromPreviousFrame();
+        // The size is the clip of the descendants, too.
+        if (m_state.masksToBounds)
+            damageSubtreeIncludingItsRectsFromPreviousFrame();
+        else
+            damageWholeLayerIncludingItsRectFromPreviousFrame();
         return;
     }
 #endif
@@ -1521,6 +1529,10 @@ void TextureMapperLayer::setFilters(const FilterOperations& filters)
 
 void TextureMapperLayer::setContentsLayer(TextureMapperPlatformLayer* platformLayer)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && !!m_contentsLayer != !!platformLayer)
+        damageWholeLayer();
+#endif
     m_contentsLayer = platformLayer;
 }
 
@@ -1531,6 +1543,10 @@ void TextureMapperLayer::setAnimations(const TextureMapperAnimations& animations
 
 void TextureMapperLayer::setBackingStore(TextureMapperBackingStore* backingStore)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_backingStore && !backingStore)
+        damageWholeLayer();
+#endif
     m_backingStore = backingStore;
 }
 
