@@ -1354,14 +1354,13 @@ ExceptionOr<RefPtr<GStreamerRtpSenderBackend>> GStreamerMediaEndpoint::addTrack(
 void GStreamerMediaEndpoint::removeTrack(GStreamerRtpSenderBackend& sender)
 {
     GST_DEBUG_OBJECT(m_pipeline.get(), "Removing track");
-    if (discardUnlinkedSource(sender)) {
-        if (auto transceiver = transceiverBackendFromSender(sender)) {
-            auto direction = transceiver->direction();
-            if (direction == RTCRtpTransceiverDirection::Sendrecv)
-                transceiver->setDirection(RTCRtpTransceiverDirection::Recvonly);
-            else if (direction == RTCRtpTransceiverDirection::Sendonly)
-                transceiver->setDirection(RTCRtpTransceiverDirection::Inactive);
-        }
+    discardUnlinkedSource(sender);
+    if (auto transceiver = transceiverBackendFromSender(sender)) {
+        auto direction = transceiver->direction();
+        if (direction == RTCRtpTransceiverDirection::Sendrecv)
+            transceiver->setDirection(RTCRtpTransceiverDirection::Recvonly);
+        else if (direction == RTCRtpTransceiverDirection::Sendonly)
+            transceiver->setDirection(RTCRtpTransceiverDirection::Inactive);
     }
     sender.stopSource();
     onNegotiationNeeded();
