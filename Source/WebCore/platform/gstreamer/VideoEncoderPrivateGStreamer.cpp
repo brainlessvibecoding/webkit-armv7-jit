@@ -625,6 +625,7 @@ static void videoEncoderConstructed(GObject* encoder)
                 auto bitrate = gstStructureGet<unsigned>(structure, "bitrate"_s);
                 RELEASE_ASSERT(bitrate);
                 g_object_set(parent, "bitrate", static_cast<uint32_t>(*bitrate), nullptr);
+                gst_event_unref(event);
                 return TRUE;
             }
         }

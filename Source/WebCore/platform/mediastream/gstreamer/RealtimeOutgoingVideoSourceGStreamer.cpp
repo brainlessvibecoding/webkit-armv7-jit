@@ -111,6 +111,13 @@ GRefPtr<GstCaps> RealtimeOutgoingVideoSourceGStreamer::codecsInSendingOrder(GRef
 
 void RealtimeOutgoingVideoSourceGStreamer::dispatchBitrateRequest(uint32_t bitrate)
 {
+    if (m_parameters) {
+        auto encodings = gstStructureGetList<const GstStructure*>(m_parameters.get(), "encodings"_s);
+        if (encodings.size() == 1) {
+            if (auto maxBitrate = gstStructureGet<unsigned>(encodings.first(), "max-bitrate"_s); maxBitrate && *maxBitrate >= 1000)
+                bitrate = std::min(bitrate, *maxBitrate);
+        }
+    }
     gst_element_send_event(m_bin.get(), gst_event_new_custom(GST_EVENT_CUSTOM_DOWNSTREAM_OOB, gst_structure_new("encoder-bitrate-change-request", "bitrate", G_TYPE_UINT, static_cast<uint32_t>(bitrate / 1000), nullptr)));
 }
 

@@ -146,18 +146,25 @@ GStreamerRtpSenderBackend& GStreamerPeerConnectionBackend::backendFromRTPSender(
 
 void GStreamerPeerConnectionBackend::dispatchSenderBitrateRequest(const GRefPtr<GstWebRTCDTLSTransport>& transport, uint32_t bitrate)
 {
+    // The estimate is for the whole transport, bundled senders share it. Audio is not adapted.
+    Vector<Ref<GStreamerRtpSenderBackend>> videoSenders;
     for (auto& transceiver : protectedPeerConnection()->currentTransceivers()) {
-        auto& senderBackend = backendFromRTPSender(transceiver->sender());
-        GRefPtr<GstWebRTCDTLSTransport> candidate;
-        g_object_get(senderBackend.rtcSender(), "transport", &candidate.outPtr(), nullptr);
-        if (!candidate)
+        if (transceiver->sender().isStopped())
             continue;
 
-        if (candidate == transport) {
-            senderBackend.dispatchBitrateRequest(bitrate);
-            return;
-        }
+        Ref senderBackend = backendFromRTPSender(transceiver->sender());
+        auto* videoSource = senderBackend->videoSource();
+        if (!videoSource || !videoSource->track())
+            continue;
+
+        GRefPtr<GstWebRTCDTLSTransport> candidate;
+        g_object_get(senderBackend->rtcSender(), "transport", &candidate.outPtr(), nullptr);
+        if (candidate == transport)
+            videoSenders.append(WTF::move(senderBackend));
     }
+
+    for (auto& sender : videoSenders)
+        sender->dispatchBitrateRequest(bitrate / videoSenders.size());
 }
 
 void GStreamerPeerConnectionBackend::getStats(Ref<DeferredPromise>&& promise)
