@@ -33,6 +33,8 @@
 
 namespace WebCore {
 
+class PipeWireRemote;
+
 class PipeWireCaptureDeviceManager : public RefCounted<PipeWireCaptureDeviceManager> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(PipeWireCaptureDeviceManager);
 public:
@@ -47,13 +49,13 @@ public:
     CaptureSourceOrError createCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
 
 private:
-    void provisionDevices(int pipewireFd);
+    bool provisionDevices(PipeWireRemote*);
     void notifyDevicesComputed();
 
     OptionSet<CaptureDevice::DeviceType> m_deviceTypes;
     GRefPtr<GstDeviceProvider> m_pipewireDeviceProvider;
     Vector<CaptureDevice> m_devices;
-    std::optional<int> m_pipewireFd;
+    RefPtr<PipeWireRemote> m_pipewireRemote;
     bool m_isCameraAccessAllowed { true };
     RefPtr<DesktopPortalCamera> m_portal;
     Vector<CompletionHandler<void()>> m_pendingDeviceCallbacks;

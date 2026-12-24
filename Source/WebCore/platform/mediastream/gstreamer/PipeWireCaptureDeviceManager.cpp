@@ -26,11 +26,29 @@
 #include "GStreamerVideoCaptureSource.h"
 #include "MockRealtimeMediaSourceCenter.h"
 #include <wtf/Scope.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/unix/UnixFileDescriptor.h>
 
 namespace WebCore {
 
 GST_DEBUG_CATEGORY(webkit_pipewire_capture_device_manager_debug);
 #define GST_CAT_DEFAULT webkit_pipewire_capture_device_manager_debug
+
+// The PipeWire remote the portal opened. A GstDevice listed from it refers to the file descriptor by its number, so
+// the devices keep it open.
+class PipeWireRemote final : public ThreadSafeRefCounted<PipeWireRemote> {
+public:
+    static Ref<PipeWireRemote> create(int fd) { return adoptRef(*new PipeWireRemote(fd)); }
+    int fd() const { return m_fd.value(); }
+
+private:
+    explicit PipeWireRemote(int fd)
+        : m_fd(fd, UnixFileDescriptor::Adopt)
+    {
+    }
+
+    UnixFileDescriptor m_fd;
+};
 
 RefPtr<PipeWireCaptureDeviceManager> PipeWireCaptureDeviceManager::create(OptionSet<CaptureDevice::DeviceType> deviceTypes)
 {
@@ -60,20 +78,32 @@ void PipeWireCaptureDeviceManager::notifyDevicesComputed()
         callback();
 }
 
-void PipeWireCaptureDeviceManager::provisionDevices(int fd)
+bool PipeWireCaptureDeviceManager::provisionDevices(PipeWireRemote* remote)
 {
-    g_object_set(m_pipewireDeviceProvider.get(), "fd", fd, nullptr);
-    gst_device_provider_start(m_pipewireDeviceProvider.get());
+    g_object_set(m_pipewireDeviceProvider.get(), "fd", remote ? remote->fd() : -1, nullptr);
+    if (!gst_device_provider_start(m_pipewireDeviceProvider.get())) {
+        GST_WARNING("Unable to list the devices of the PipeWire remote");
+        return false;
+    }
 
     GList* devices = gst_device_provider_get_devices(m_pipewireDeviceProvider.get());
     GST_DEBUG("Provisioning VideoCaptureDeviceManager with %u device(s).", g_list_length(devices));
+    bool hasDevices = devices;
     auto& manager = GStreamerVideoCaptureDeviceManager::singleton();
     while (devices) {
-        manager.addDevice(adoptGRef(GST_DEVICE_CAST(devices->data)));
+        auto device = adoptGRef(GST_DEVICE_CAST(devices->data));
+        if (remote) {
+            remote->ref();
+            g_object_set_data_full(G_OBJECT(device.get()), "webkit-pipewire-remote", remote, [](gpointer data) {
+                static_cast<PipeWireRemote*>(data)->deref();
+            });
+        }
+        manager.addDevice(WTF::move(device));
         devices = g_list_delete_link(devices, devices);
     }
 
     gst_device_provider_stop(m_pipewireDeviceProvider.get());
+    return hasDevices;
 }
 
 void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void()>&& callback)
@@ -91,11 +121,14 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
     }
 
     // Every getUserMedia() and enumerateDevices() call ends up here, and the portal raises a dialog
-    // for each request it is sent, so the remote is opened once and kept.
-    if (m_pipewireFd) {
-        provisionDevices(*m_pipewireFd);
-        callback();
-        return;
+    // for each request it is sent, so the remote is opened once and kept. Without a device its connection may be lost,
+    // or the access may have been taken away: ask again.
+    if (m_pipewireRemote) {
+        if (provisionDevices(m_pipewireRemote.get())) {
+            callback();
+            return;
+        }
+        m_pipewireRemote = nullptr;
     }
 
     m_pendingDeviceCallbacks.append(WTF::move(callback));
@@ -127,7 +160,7 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
         // the default PipeWire remote here.
         GST_DEBUG("Portal not present or has no camera, using the default PipeWire remote");
         m_isCameraAccessAllowed = true;
-        provisionDevices(-1);
+        provisionDevices(nullptr);
         notifyDevicesComputed();
         return;
     }
@@ -138,9 +171,9 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
             GST_DEBUG("Camera access unavailable");
         else {
             GST_DEBUG("FD from portal: %d", *fd);
-            m_pipewireFd = *fd;
+            m_pipewireRemote = PipeWireRemote::create(*fd);
             m_isCameraAccessAllowed = true;
-            provisionDevices(*fd);
+            provisionDevices(m_pipewireRemote.get());
         }
 
         notifyDevicesComputed();
