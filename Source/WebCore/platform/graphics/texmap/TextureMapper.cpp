@@ -124,9 +124,13 @@ private:
         int32_t m_maxTextureSize;
     };
 
+    void ensureTargetStencil();
+
     const Ref<SharedGLData> m_sharedGLData;
     HashMap<const void*, GLuint> m_vbos;
     HashMap<uint64_t, Vector<Ref<TextureMapperGPUBuffer>>> m_buffers;
+    GLuint m_targetStencilBuffer { 0 };
+    IntSize m_targetStencilSize;
 };
 
 TextureMapperGLData::TextureMapperGLData(void* platformContext)
@@ -141,6 +145,9 @@ TextureMapperGLData::~TextureMapperGLData()
 
     for (auto& entry : m_buffers)
         entry.value.clear();
+
+    if (m_targetStencilBuffer)
+        glDeleteRenderbuffers(1, &m_targetStencilBuffer);
 }
 
 void TextureMapperGLData::initializeStencil()
@@ -152,9 +159,39 @@ void TextureMapperGLData::initializeStencil()
 
     if (didModifyStencil)
         return;
+    ensureTargetStencil();
     glClearStencil(0);
     glClear(GL_STENCIL_BUFFER_BIT);
     didModifyStencil = true;
+}
+
+// A target framebuffer without a stencil buffer gets one when a clip first needs it. No frame reads the stencil values
+// of the one before (it is cleared before use), so the same buffer serves every target painted with this mapper.
+void TextureMapperGLData::ensureTargetStencil()
+{
+    if (!targetFrameBuffer)
+        return;
+
+    GLint type = GL_NONE;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    if (type != GL_NONE) {
+        GLint name = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+        if (type != GL_RENDERBUFFER || static_cast<GLuint>(name) != m_targetStencilBuffer)
+            return;
+    }
+
+    IntSize size(viewport[0] + viewport[2], viewport[1] + viewport[3]);
+    if (!m_targetStencilBuffer)
+        glGenRenderbuffers(1, &m_targetStencilBuffer);
+    if (size != m_targetStencilSize) {
+        glBindRenderbuffer(GL_RENDERBUFFER, m_targetStencilBuffer);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, size.width(), size.height());
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        m_targetStencilSize = size;
+    }
+    if (type == GL_NONE)
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_targetStencilBuffer);
 }
 
 GLuint TextureMapperGLData::getStaticVBO(GLenum target, GLsizeiptr size, const void* data)
