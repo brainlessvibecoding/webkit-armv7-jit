@@ -167,6 +167,19 @@ static void createBwrapInfo(GSubprocessLauncher* launcher, Vector<CString>& args
     args.appendVector(Vector<CString>({ "--info-fd", bwrapInfoFdStr.get() }));
 }
 
+static void removeBwrapInfoOnExit(GSubprocess* process, const char* instanceID)
+{
+    auto* instancePath = g_build_filename(g_get_user_runtime_dir(), ".flatpak", instanceID, nullptr);
+    g_subprocess_wait_async(process, nullptr, [](GObject* process, GAsyncResult* result, gpointer userData) {
+        g_subprocess_wait_finish(G_SUBPROCESS(process), result, nullptr);
+
+        GUniquePtr<char> instancePath(static_cast<char*>(userData));
+        GUniquePtr<char> bwrapInfoPath(g_build_filename(instancePath.get(), "bwrapinfo.json", nullptr));
+        unlink(bwrapInfoPath.get());
+        rmdir(instancePath.get());
+    }, instancePath);
+}
+
 static int createFlatpakInfo(const char* instanceID)
 {
     GUniquePtr<GKeyFile> keyFile(g_key_file_new());
@@ -1006,7 +1019,10 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
         newArgv[i++] = argv[x];
     newArgv[i++] = nullptr;
 
-    return adoptGRef(g_subprocess_launcher_spawnv(launcher, newArgv, error));
+    auto process = adoptGRef(g_subprocess_launcher_spawnv(launcher, newArgv, error));
+    if (process)
+        removeBwrapInfoOnExit(process.get(), instanceID.get());
+    return process;
 }
 
 };
