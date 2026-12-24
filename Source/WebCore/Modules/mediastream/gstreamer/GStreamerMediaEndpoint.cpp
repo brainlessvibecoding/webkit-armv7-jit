@@ -1369,44 +1369,60 @@ bool GStreamerMediaEndpoint::discardUnlinkedSource(GStreamerRtpSenderBackend& se
     return true;
 }
 
-void GStreamerMediaEndpoint::recycleTransceiverForSenderTrack(GStreamerRtpTransceiverBackend* transceiverBackend, MediaStreamTrack& track, const FixedVector<String>& mediaStreamIds)
+bool GStreamerMediaEndpoint::hasSinkPad(GStreamerRtpSenderBackend& sender) const
 {
-    auto mediaStreamId = mediaStreamIds.isEmpty() ? emptyString() : mediaStreamIds[0];
+    for (auto pad : GstIteratorAdaptor<GstPad>(gst_element_iterate_sink_pads(m_webrtcBin.get()))) {
+        GRefPtr<GstWebRTCRTPTransceiver> transceiver;
+        g_object_get(pad, "transceiver", &transceiver.outPtr(), nullptr);
+        if (!transceiver)
+            continue;
 
-    auto transceiver = transceiverBackend->rtcTransceiver();
-    GST_DEBUG_OBJECT(m_pipeline.get(), "Recycling transceiver %" GST_PTR_FORMAT " for track %s", transceiver,  track.id().utf8().data());
-
-    unsigned mLineIndex;
-    g_object_get(transceiver, "mlineindex", &mLineIndex, nullptr);
-
-    GUniqueOutPtr<GstWebRTCSessionDescription> remoteDescription;
-    g_object_get(m_webrtcBin.get(), "remote-description", &remoteDescription.outPtr(), nullptr);
-    if (!remoteDescription)
-        return;
-
-    const auto media = gst_sdp_message_get_media(remoteDescription->sdp, mLineIndex);
-    auto allowedCaps = capsFromSDPMedia(media);
-
-    if (track.privateTrack().isAudio()) {
-        GST_DEBUG_OBJECT(m_pipeline.get(), "Adding outgoing audio source");
-        auto source = RealtimeOutgoingAudioSourceGStreamer::create(m_ssrcGenerator, mediaStreamId, track);
-        configureSource(source.get(), nullptr);
-
-        source->configure(WTF::move(allowedCaps));
-        auto rtpCaps = source->rtpCaps();
-        auto sinkPad = requestPad(rtpCaps, source->mediaStreamID());
-        source->setSinkPad(WTF::move(sinkPad));
-    } else {
-        ASSERT(track.privateTrack().isVideo());
-        GST_DEBUG_OBJECT(m_pipeline.get(), "Adding outgoing video source");
-        auto source = RealtimeOutgoingVideoSourceGStreamer::create(m_ssrcGenerator, mediaStreamId, track);
-        configureSource(source.get(), nullptr);
-
-        source->configure(WTF::move(allowedCaps));
-        auto rtpCaps = source->rtpCaps();
-        auto sinkPad = requestPad(rtpCaps, source->mediaStreamID());
-        source->setSinkPad(WTF::move(sinkPad));
+        GRefPtr<GstWebRTCRTPSender> padSender;
+        g_object_get(transceiver.get(), "sender", &padSender.outPtr(), nullptr);
+        if (padSender.get() == sender.rtcSender())
+            return true;
     }
+    return false;
+}
+
+void GStreamerMediaEndpoint::recycleTransceiverForSenderTrack(GStreamerRtpSenderBackend& sender, GStreamerRtpTransceiverBackend& transceiverBackend, MediaStreamTrack& track, const FixedVector<String>& mediaStreamIds)
+{
+    ASSERT(!hasSinkPad(sender));
+    auto* transceiver = transceiverBackend.rtcTransceiver();
+    GST_DEBUG_OBJECT(m_pipeline.get(), "Recycling transceiver %" GST_PTR_FORMAT " for track %s", transceiver, track.id().utf8().data());
+
+    // The muted source of a transceiver created without track is not needed anymore.
+    discardUnlinkedSource(sender);
+    sender.stopSource();
+
+    String mediaStreamId = mediaStreamIds.isEmpty() ? "-"_s : mediaStreamIds[0];
+    auto setSource = [&](auto&& source) {
+        source->setRtpHeaderExtensionMapping(m_rtpHeaderExtensions);
+        configureSource(source.get(), nullptr);
+        m_unlinkedOutgoingSources.append(source.ptr());
+        sender.setSource(WTF::move(source));
+    };
+    if (track.privateTrack().isAudio())
+        setSource(RealtimeOutgoingAudioSourceGStreamer::create(m_ssrcGenerator, mediaStreamId, track));
+    else
+        setSource(RealtimeOutgoingVideoSourceGStreamer::create(m_ssrcGenerator, mediaStreamId, track));
+
+    // The source is linked when the local description is set, it is found there by its msid.
+    GRefPtr<GstCaps> codecPreferences;
+    unsigned mLineIndex;
+    g_object_get(transceiver, "codec-preferences", &codecPreferences.outPtr(), "mlineindex", &mLineIndex, nullptr);
+    if (!codecPreferences) {
+        GUniqueOutPtr<GstWebRTCSessionDescription> remoteDescription;
+        g_object_get(m_webrtcBin.get(), "remote-description", &remoteDescription.outPtr(), nullptr);
+        if (!remoteDescription || mLineIndex >= gst_sdp_message_medias_len(remoteDescription->sdp))
+            return;
+        codecPreferences = capsFromSDPMedia(gst_sdp_message_get_media(remoteDescription->sdp, mLineIndex));
+    }
+
+    auto msid = makeString(mediaStreamId, ' ', track.id());
+    codecPreferences = adoptGRef(gst_caps_make_writable(codecPreferences.leakRef()));
+    gst_caps_set_simple(codecPreferences.get(), "a-msid", G_TYPE_STRING, msid.utf8().data(), nullptr);
+    g_object_set(transceiver, "codec-preferences", codecPreferences.get(), nullptr);
 }
 
 void GStreamerMediaEndpoint::doCreateOffer(const RTCOfferOptions& options)

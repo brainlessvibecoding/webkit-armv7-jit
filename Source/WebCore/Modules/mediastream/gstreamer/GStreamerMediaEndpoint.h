@@ -92,7 +92,8 @@ public:
     void removeTrack(GStreamerRtpSenderBackend&);
     bool discardUnlinkedSource(GStreamerRtpSenderBackend&);
 
-    void recycleTransceiverForSenderTrack(GStreamerRtpTransceiverBackend*, MediaStreamTrack&, const FixedVector<String>&);
+    bool hasSinkPad(GStreamerRtpSenderBackend&) const;
+    void recycleTransceiverForSenderTrack(GStreamerRtpSenderBackend&, GStreamerRtpTransceiverBackend&, MediaStreamTrack&, const FixedVector<String>&);
 
     struct Backends {
         RefPtr<GStreamerRtpSenderBackend> senderBackend;

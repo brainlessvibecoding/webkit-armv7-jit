@@ -306,6 +306,11 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
         }
 
         if (noTrack && trackKindMatches && isNotStopped && isNotActivelySending) {
+            // The webrtcbin sink pad of a transceiver can't be handed over to another source.
+            if (m_endpoint->hasSinkPad(backendFromRTPSender(*currentSender))) {
+                GST_DEBUG_OBJECT(m_endpoint->pipeline(), "Sender %p has a webrtcbin pad already, not reusing", currentSender.get());
+                continue;
+            }
             sender = currentSender;
             break;
         }
@@ -333,8 +338,6 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
         if (!transceiver)
             return Exception { ExceptionCode::TypeError, "Unable to add track"_s };
 
-        m_endpoint->recycleTransceiverForSenderTrack(reinterpret_cast<GStreamerRtpTransceiverBackend*>(transceiver->backend()), track, mediaStreamIds);
-
         // 5. If transceiver.[[Direction]] is "recvonly", set transceiver.[[Direction]] to "sendrecv".
         // 6. If transceiver.[[Direction]] is "inactive", set transceiver.[[Direction]] to "sendonly".
         auto direction = transceiver->direction();
@@ -342,6 +345,8 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
             transceiver->setDirection(RTCRtpTransceiverDirection::Sendrecv);
         else if (direction == RTCRtpTransceiverDirection::Inactive)
             transceiver->setDirection(RTCRtpTransceiverDirection::Sendonly);
+
+        m_endpoint->recycleTransceiverForSenderTrack(backendFromRTPSender(*sender), *static_cast<GStreamerRtpTransceiverBackend*>(transceiver->backend()), track, mediaStreamIds);
 
         // 11. Update the negotiation-needed flag for connection.
         m_endpoint->onNegotiationNeeded();
