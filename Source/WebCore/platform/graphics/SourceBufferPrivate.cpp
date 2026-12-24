@@ -298,6 +298,12 @@ void SourceBufferPrivate::seekToTime(const MediaTime& time)
     computeEvictionData();
 }
 
+bool SourceBufferPrivate::isReenqueuePending() const
+{
+    RefPtr mediaSource = m_mediaSource.get();
+    return mediaSource && mediaSource->isReenqueuePending();
+}
+
 void SourceBufferPrivate::clearTrackBuffers(bool shouldReportToClient)
 {
     // Called from SourceBuffer thread or on dispatcher from memoryPressure.
@@ -408,7 +414,7 @@ void SourceBufferPrivate::provideMediaData(TrackID trackID)
 
 void SourceBufferPrivate::provideMediaData(TrackBuffer& trackBuffer, TrackID trackID)
 {
-    if (trackBuffer.needsReenqueueing() || isSeeking())
+    if (trackBuffer.needsReenqueueing() || isReenqueuePending())
         return;
     RefPtr client = this->client();
     if (!client)

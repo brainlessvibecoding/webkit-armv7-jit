@@ -106,6 +106,7 @@ public:
 
     Ref<MediaTimePromise> waitForTarget(const SeekTarget&);
     void seekToTime(const MediaTime&);
+    bool isReenqueuePending() const { return m_reenqueuePending; }
 
     virtual void setTimeFudgeFactor(const MediaTime& fudgeFactor) { m_timeFudgeFactor = fudgeFactor; }
     MediaTime timeFudgeFactor() const { return m_timeFudgeFactor; }
@@ -154,6 +155,8 @@ private:
     PlatformTimeRanges m_liveSeekable WTF_GUARDED_BY_LOCK(m_lock);
     std::atomic<bool> m_streaming { false };
     std::atomic<bool> m_streamingAllowed { false };
+    std::atomic<bool> m_reenqueuePending { false }; // Set from the start of a seek until its samples can be enqueued.
+    uint64_t m_waitForTargetIdentifier { 0 };
     MediaTime m_timeFudgeFactor;
     HashMap<SourceBufferPrivate*, TracksType> m_tracksTypes WTF_GUARDED_BY_CAPABILITY(m_dispatcher.get());
     std::atomic<TracksType> m_tracksCombinedTypes;

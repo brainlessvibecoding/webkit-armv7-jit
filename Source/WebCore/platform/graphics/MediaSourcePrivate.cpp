@@ -99,9 +99,21 @@ MediaTime MediaSourcePrivate::duration() const
 
 Ref<MediaTimePromise> MediaSourcePrivate::waitForTarget(const SeekTarget& target)
 {
-    if (RefPtr client = this->client())
-        return client->waitForTarget(target);
-    return MediaTimePromise::createAndReject(PlatformMediaError::ClientDisconnected);
+    RefPtr client = this->client();
+    if (!client)
+        return MediaTimePromise::createAndReject(PlatformMediaError::ClientDisconnected);
+
+    m_reenqueuePending = true;
+
+    return client->waitForTarget(target)->whenSettled(RunLoop::mainSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, identifier = ++m_waitForTargetIdentifier](auto&& result) {
+        RefPtr protectedThis = weakThis.get();
+        // The samples are still to be enqueued for the target of the seek that superseded this one.
+        if (protectedThis && protectedThis->m_waitForTargetIdentifier != identifier)
+            return MediaTimePromise::createAndReject(PlatformMediaError::Cancelled);
+        if (!result && protectedThis)
+            protectedThis->m_reenqueuePending = false;
+        return MediaTimePromise::createAndSettle(WTF::move(result));
+    });
 }
 
 void MediaSourcePrivate::seekToTime(const MediaTime& seekTime)
@@ -111,6 +123,7 @@ void MediaSourcePrivate::seekToTime(const MediaTime& seekTime)
         if (!protectedThis)
             return;
         assertIsCurrent(protectedThis->m_dispatcher.get());
+        protectedThis->m_reenqueuePending = false;
         for (RefPtr sourceBuffer : protectedThis->m_activeSourceBuffers)
             sourceBuffer->seekToTime(seekTime);
     });
