@@ -329,6 +329,7 @@ void PeerConnectionBackend::setLocalDescription(const RTCSessionDescription* ses
 {
     ASSERT(!m_peerConnection->isClosed());
 
+    m_isProcessingLocalDescriptionRollback = sessionDescription && sessionDescription->type() == RTCSdpType::Rollback;
     m_isProcessingLocalDescriptionAnswer = sessionDescription && (sessionDescription->type() == RTCSdpType::Answer || sessionDescription->type() == RTCSdpType::Pranswer);
     m_setDescriptionCallback = WTF::move(callback);
     doSetLocalDescription(sessionDescription);
@@ -377,6 +378,21 @@ static void processRemoteTracks(RTCRtpTransceiver& transceiver, PeerConnectionBa
     transceiver.setFiredDirection(state.firedDirection);
 }
 
+// The description that had these transceivers was rolled back.
+static void processTransceiversWithoutState(RTCPeerConnection& peerConnection, const PeerConnectionBackend::TransceiverStates& states, Vector<MediaStreamAndTrackItem>& removeList, Vector<Ref<MediaStreamTrack>>& muteTrackList)
+{
+    Vector<MediaStreamAndTrackItem> addListNoOp;
+    for (auto& transceiver : peerConnection.currentTransceivers()) {
+        if (std::ranges::any_of(states, [&transceiver](auto& state) { return state.mid == transceiver->mid(); }))
+            continue;
+
+        setAssociatedRemoteStreams(transceiver->receiver(), { }, addListNoOp, removeList);
+        if (transceiver->firedDirection() && isDirectionReceiving(*transceiver->firedDirection()))
+            muteTrackList.append(transceiver->receiver().track());
+        transceiver->setFiredDirection({ });
+    }
+}
+
 void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<DescriptionStates>&& descriptionStates, std::optional<TransceiverStates>&& transceiverStates, std::unique_ptr<RTCSctpTransportBackend>&& sctpBackend, std::optional<double> maxMessageSize)
 {
     ASSERT(isMainThread());
@@ -387,6 +403,11 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
     ActiveDOMObject::queueTaskKeepingObjectAlive(protectedPeerConnection().get(), TaskSource::Networking, [this, protectedThis = Ref { *this }, callback = WTF::move(m_setDescriptionCallback), descriptionStates = WTF::move(descriptionStates), transceiverStates = WTF::move(transceiverStates), sctpBackend = WTF::move(sctpBackend), maxMessageSize](auto& peerConnection) mutable {
         if (peerConnection.isClosed())
             return;
+
+        Vector<MediaStreamAndTrackItem> removeList;
+        Vector<Ref<MediaStreamTrack>> muteTrackList;
+        if (m_isProcessingLocalDescriptionRollback && transceiverStates)
+            processTransceiversWithoutState(peerConnection, *transceiverStates, removeList, muteTrackList);
 
         peerConnection.updateTransceiversAfterSuccessfulLocalDescription();
         peerConnection.updateSctpBackend(WTF::move(sctpBackend), maxMessageSize);
@@ -403,8 +424,6 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
 
         if (m_isProcessingLocalDescriptionAnswer && transceiverStates) {
             // Compute track related events.
-            Vector<MediaStreamAndTrackItem> removeList;
-            Vector<Ref<MediaStreamTrack>> muteTrackList;
             Vector<MediaStreamAndTrackItem> addListNoOp;
             for (auto& transceiverState : *transceiverStates) {
                 RefPtr<RTCRtpTransceiver> transceiver;
@@ -419,23 +438,24 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
                         setAssociatedRemoteStreams(transceiver->receiver(), transceiverState, addListNoOp, removeList);
                         muteTrackList.append(transceiver->receiver().track());
                     }
+                    transceiver->setFiredDirection(transceiverState.firedDirection);
                 }
-                transceiver->setFiredDirection(transceiverState.firedDirection);
             }
-            for (auto& track : muteTrackList) {
-                track->setShouldFireMuteEventImmediately(true);
-                track->protectedSource()->setMuted(true);
-                track->setShouldFireMuteEventImmediately(false);
-                if (peerConnection.isClosed())
-                    return;
-            }
+        }
 
-            for (auto& pair : removeList) {
-                DEBUG_LOG(LOGIDENTIFIER, "Removing track "_s, pair.track->id(), " from MediaStream "_s, pair.stream->id());
-                pair.stream->privateStream().removeTrack(pair.track->privateTrack());
-                if (peerConnection.isClosed())
-                    return;
-            }
+        for (auto& track : muteTrackList) {
+            track->setShouldFireMuteEventImmediately(true);
+            track->protectedSource()->setMuted(true);
+            track->setShouldFireMuteEventImmediately(false);
+            if (peerConnection.isClosed())
+                return;
+        }
+
+        for (auto& pair : removeList) {
+            DEBUG_LOG(LOGIDENTIFIER, "Removing track "_s, pair.track->id(), " from MediaStream "_s, pair.stream->id());
+            pair.stream->privateStream().removeTrack(pair.track->privateTrack());
+            if (peerConnection.isClosed())
+                return;
         }
 
         callback({ });
@@ -479,16 +499,9 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
             return;
 
         Vector<MediaStreamAndTrackItem> removeList;
-        if (transceiverStates) {
-            for (auto& transceiver : peerConnection.currentTransceivers()) {
-                if (std::ranges::none_of(*transceiverStates, [&transceiver](auto& state) { return state.mid == transceiver->mid(); })) {
-                    for (auto& stream : transceiver->receiver().associatedStreams()) {
-                        if (stream)
-                            removeList.append({ Ref { *stream }, Ref { transceiver->receiver().track() } });
-                    }
-                }
-            }
-        }
+        Vector<Ref<MediaStreamTrack>> muteTrackList;
+        if (transceiverStates)
+            processTransceiversWithoutState(peerConnection, *transceiverStates, removeList, muteTrackList);
 
         peerConnection.updateTransceiversAfterSuccessfulRemoteDescription();
         peerConnection.updateSctpBackend(WTF::move(sctpBackend), maxMessageSize);
@@ -509,7 +522,6 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
 
         if (transceiverStates) {
             // Compute track related events.
-            Vector<Ref<MediaStreamTrack>> muteTrackList;
             Vector<MediaStreamAndTrackItem> addList;
             Vector<Ref<RTCTrackEvent>> trackEventList;
             for (auto& transceiverState : *transceiverStates) {

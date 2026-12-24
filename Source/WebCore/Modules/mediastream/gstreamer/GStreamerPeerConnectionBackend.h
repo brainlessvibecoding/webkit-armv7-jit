@@ -101,6 +101,7 @@ private:
     Ref<RTCRtpTransceiver> newRemoteTransceiver(std::unique_ptr<GStreamerRtpTransceiverBackend>&&, RealtimeMediaSource::Type, String&&);
 
     void collectTransceivers() final;
+    void removeTransceiversNotIn(const Vector<GRefPtr<GstWebRTCRTPTransceiver>>&);
 
     bool isLocalDescriptionSet() const final { return m_isLocalDescriptionSet; }
 

@@ -440,6 +440,13 @@ Ref<RTCRtpTransceiver> GStreamerPeerConnectionBackend::newRemoteTransceiver(std:
     return transceiver;
 }
 
+void GStreamerPeerConnectionBackend::removeTransceiversNotIn(const Vector<GRefPtr<GstWebRTCRTPTransceiver>>& rtcTransceivers)
+{
+    protectedPeerConnection()->removeInternalTransceivers([&](auto& transceiver) {
+        return !transceiver.stopped() && !rtcTransceivers.contains(backendFromRTPTransceiver(transceiver).rtcTransceiver());
+    });
+}
+
 void GStreamerPeerConnectionBackend::collectTransceivers()
 {
     m_endpoint->collectTransceivers();

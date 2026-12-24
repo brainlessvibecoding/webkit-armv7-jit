@@ -2575,13 +2575,21 @@ void GStreamerMediaEndpoint::createSessionDescriptionFailed(RTCSdpType sdpType, 
 
 void GStreamerMediaEndpoint::collectTransceivers()
 {
+    auto peerConnectionBackend = this->peerConnectionBackend();
+    if (!peerConnectionBackend)
+        return;
+
+    // webrtcbin removes those that a rolled back remote offer had created.
+    Vector<GRefPtr<GstWebRTCRTPTransceiver>> rtcTransceivers;
+    forEachTransceiver(m_webrtcBin, [&](auto&& transceiver) -> bool {
+        rtcTransceivers.append(WTF::move(transceiver));
+        return false;
+    });
+    peerConnectionBackend->removeTransceiversNotIn(rtcTransceivers);
+
     GUniqueOutPtr<GstWebRTCSessionDescription> description;
     g_object_get(m_webrtcBin.get(), "remote-description", &description.outPtr(), nullptr);
     if (!description)
-        return;
-
-    auto peerConnectionBackend = this->peerConnectionBackend();
-    if (!peerConnectionBackend)
         return;
 
     GST_DEBUG_OBJECT(m_pipeline.get(), "Collecting transceivers");

@@ -158,6 +158,13 @@ void RtpTransceiverSet::append(Ref<RTCRtpTransceiver>&& transceiver)
     m_transceivers.append(WTF::move(transceiver));
 }
 
+void RtpTransceiverSet::removeAllMatching(NOESCAPE const Function<bool(RTCRtpTransceiver&)>& matches)
+{
+    m_transceivers.removeAllMatching([&](auto& transceiver) {
+        return matches(transceiver);
+    });
+}
+
 Vector<std::reference_wrapper<RTCRtpSender>> RtpTransceiverSet::senders() const
 {
     Vector<std::reference_wrapper<RTCRtpSender>> senders;

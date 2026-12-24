@@ -94,6 +94,7 @@ class RtpTransceiverSet {
 public:
     const Vector<Ref<RTCRtpTransceiver>>& list() const { return m_transceivers; }
     void append(Ref<RTCRtpTransceiver>&&);
+    void removeAllMatching(NOESCAPE const Function<bool(RTCRtpTransceiver&)>&);
 
     Vector<std::reference_wrapper<RTCRtpSender>> senders() const;
     Vector<std::reference_wrapper<RTCRtpReceiver>> receivers() const;
