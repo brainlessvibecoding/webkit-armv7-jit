@@ -108,6 +108,8 @@ private:
 
     RefPtr<RunLoop> m_runLoop;
 
+    static bool isValidStreamId(unsigned);
+
     GRefPtr<RiceTcpListener> listenForTcpConnections(unsigned streamId, const RiceAddress*);
     bool receiveData(unsigned streamId, RiceSockets*);
     void configureSockets();

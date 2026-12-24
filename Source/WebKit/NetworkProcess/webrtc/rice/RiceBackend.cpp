@@ -38,6 +38,9 @@
 #include <wtf/glib/WTFGType.h>
 #include <wtf/text/StringBuilder.h>
 
+#define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, protect(messageSenderConnection()))
+#define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, protect(messageSenderConnection()), completion)
+
 struct SocketAllocationData {
     ThreadSafeWeakPtr<WebKit::RiceBackend> backend;
     unsigned streamId;
@@ -56,6 +59,7 @@ namespace WebKit {
 using namespace WebCore;
 
 static constexpr unsigned maximumPacketsPerDispatch = 64;
+static constexpr unsigned maximumCachedAddresses = 1024;
 
 struct RecvSource {
     GSource source;
@@ -174,6 +178,11 @@ std::optional<SharedPreferencesForWebProcess> RiceBackend::sharedPreferencesForW
     return std::nullopt;
 }
 
+bool RiceBackend::isValidStreamId(unsigned streamId)
+{
+    return decltype(m_sockets)::isValidKey(streamId);
+}
+
 GRefPtr<RiceSockets> RiceBackend::getSocketsForStream(unsigned streamId)
 {
     Locker locker { m_socketsLock };
@@ -264,12 +273,19 @@ void RiceBackend::resolveAddressSync(const String& address, CompletionHandler<vo
 
 void RiceBackend::sendData(unsigned streamId, WebCore::RTCIceProtocol protocol, const String& from, const String& to, WebCore::SharedMemory::Handle&& handle)
 {
+    MESSAGE_CHECK(isValidStreamId(streamId));
+
     auto sockets = getSocketsForStream(streamId);
     if (!sockets) [[unlikely]]
         return;
 
+    if (m_addressCache.size() >= maximumCachedAddresses)
+        m_addressCache.clear();
+
     const auto riceFrom = ensureRiceAddressFromCache(from);
+    MESSAGE_CHECK(riceFrom);
     const auto riceTo = ensureRiceAddressFromCache(to);
+    MESSAGE_CHECK(riceTo);
 
     RiceTransportType transport;
     switch (protocol) {
@@ -293,6 +309,8 @@ void RiceBackend::sendData(unsigned streamId, WebCore::RTCIceProtocol protocol, 
 
 void RiceBackend::finalizeStream(unsigned streamId)
 {
+    MESSAGE_CHECK(isValidStreamId(streamId));
+
     m_udpAddresses.removeIf([&](auto& keyValue) -> bool {
         auto& [key, addresses] = keyValue;
         if (key != streamId)
@@ -380,6 +398,8 @@ GRefPtr<RiceTcpListener> RiceBackend::listenForTcpConnections(unsigned streamId,
 
 void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identifier, unsigned streamId, unsigned minRtpPort, unsigned maxRtpPort, GatherSocketAddressesCallback&& completionHandler)
 {
+    MESSAGE_CHECK_COMPLETION(isValidStreamId(streamId), completionHandler({ }));
+
     HashMap<std::pair<String, RTCIceProtocol>, String> gatheredAddresses;
     Vector<std::pair<String, RTCIceProtocol>> turnAddresses;
 
@@ -481,6 +501,9 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
 
 const RiceAddress* RiceBackend::ensureRiceAddressFromCache(const String& address)
 {
+    if (address.isNull()) [[unlikely]]
+        return nullptr;
+
     auto& result = m_addressCache.ensure(address, [address] {
         return riceAddressFromString(address);
     }).iterator->value;
@@ -489,6 +512,8 @@ const RiceAddress* RiceBackend::ensureRiceAddressFromCache(const String& address
 
 void RiceBackend::setSocketTypeOfService(unsigned streamId, unsigned value)
 {
+    MESSAGE_CHECK(isValidStreamId(streamId));
+
     auto sockets = getSocketsForStream(streamId);
     if (!sockets) [[unlikely]]
         return;
@@ -503,10 +528,13 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
     return;
 #endif
 
+    MESSAGE_CHECK(isValidStreamId(streamId));
+
     if (protocol == WebCore::RTCIceProtocol::Udp)
         return;
 
     GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(to));
+    MESSAGE_CHECK(remoteAddress);
 
     auto data = createSocketAllocationData();
     data->backend = this;
@@ -549,11 +577,15 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
 
 void RiceBackend::removeSocket(unsigned streamId, unsigned componentId, WebCore::RTCIceProtocol protocol, const String& from, const String& to)
 {
+    MESSAGE_CHECK(isValidStreamId(streamId));
+
     if (protocol == WebCore::RTCIceProtocol::Udp)
         return;
 
     GUniquePtr<RiceAddress> localAddress(riceAddressFromString(from));
+    MESSAGE_CHECK(localAddress);
     GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(to));
+    MESSAGE_CHECK(remoteAddress);
     auto sockets = getSocketsForStream(streamId);
     if (!sockets)
         return;
@@ -586,5 +618,8 @@ void RiceBackend::configureSockets()
 }
 
 } // namespace WebKit
+
+#undef MESSAGE_CHECK_COMPLETION
+#undef MESSAGE_CHECK
 
 #endif // USE(LIBRICE)
