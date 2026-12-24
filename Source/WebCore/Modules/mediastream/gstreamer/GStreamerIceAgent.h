@@ -75,11 +75,16 @@ public:
     void setAllocatedSocketCallback(AllocatedSocketCallback&& callback) { m_allocatedSocketCallback = WTF::move(callback); }
     void allocatedSocket(unsigned streamId, unsigned componentId, RTCIceProtocol protocol, String&& from, String&& to, String&& socket) { m_allocatedSocketCallback(streamId, componentId, protocol, WTF::move(from), WTF::move(to), WTF::move(socket)); }
 
+    using TcpClosedCallback = WTF::Function<void(unsigned, String&&, String&&)>;
+    void setTcpClosedCallback(TcpClosedCallback&& callback) { m_tcpClosedCallback = WTF::move(callback); }
+    void tcpClosed(unsigned streamId, String&& from, String&& to) { m_tcpClosedCallback(streamId, WTF::move(from), WTF::move(to)); }
+
 private:
     RiceBackendClient() = default;
 
     IncomingDataCallback m_incomingDataCallback;
     AllocatedSocketCallback m_allocatedSocketCallback;
+    TcpClosedCallback m_tcpClosedCallback;
 };
 
 using RiceBackendIdentifier = AtomicObjectIdentifier<RiceBackendClient>;

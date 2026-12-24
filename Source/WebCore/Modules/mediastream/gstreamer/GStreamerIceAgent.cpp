@@ -768,6 +768,18 @@ static bool webkitGstWebRTCIceAgentConfigure(WebKitGstIceAgent* backend, RefPtr<
         webkitGstWebRTCIceAgentWakeup(self.get());
     });
 
+    priv->backendClient->setTcpClosedCallback([weakThis = GThreadSafeWeakPtr(backend)](unsigned streamId, String&& from, String&& to) mutable {
+        auto self = weakThis.get();
+        if (!self)
+            return;
+        if (webkitGstWebRTCIceAgentIsClosed(self.get()))
+            return;
+        findStreamAndApply(self.get(), streamId, [streamId, from = WTF::move(from), to = WTF::move(to)](const auto* stream) mutable {
+            webkitGstWebRTCIceStreamHandleTcpClosed(stream, streamId, WTF::move(from), WTF::move(to));
+        });
+        webkitGstWebRTCIceAgentWakeup(self.get());
+    });
+
     priv->recvSource = agentSourceNew(GThreadSafeWeakPtr(backend));
     g_source_attach(priv->recvSource.get(), priv->runLoop->mainContext());
     return true;

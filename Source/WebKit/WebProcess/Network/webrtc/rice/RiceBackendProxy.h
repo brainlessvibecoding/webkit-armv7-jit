@@ -96,6 +96,7 @@ private:
     // RiceBackendClient (Network -> Web), called in the message queue.
     void notifyIncomingData(unsigned, WebCore::RTCIceProtocol, String&&, String&&, std::span<const uint8_t>);
     void allocatedSocket(unsigned, unsigned, WebCore::RTCIceProtocol, String&&, String&&, String&&);
+    void tcpClosed(unsigned, String&&, String&&);
 
     // MessageSender
     IPC::Connection* messageSenderConnection() const final;

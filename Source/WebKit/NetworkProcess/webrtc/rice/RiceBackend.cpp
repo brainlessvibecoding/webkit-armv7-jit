@@ -207,6 +207,11 @@ void RiceBackend::notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol 
     m_ipcConnection->send(Messages::RiceBackendProxy::NotifyIncomingData { streamId, protocol, from, to, data }, messageSenderDestinationID());
 }
 
+void RiceBackend::notifyTcpClosed(unsigned streamId, const String& from, const String& to)
+{
+    m_ipcConnection->send(Messages::RiceBackendProxy::TcpClosed { streamId, from, to }, messageSenderDestinationID());
+}
+
 struct ResolveAddressData {
     RiceBackend::ResolveCallback callback;
 };
@@ -331,6 +336,8 @@ bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
     case RICE_IO_RECV_CLOSED: {
         // Only this TCP connection was closed by its peer, the other sockets of the stream are still in use.
         [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(sockets, recv.closed.to, recv.closed.from));
+        // The agent cannot use the candidates that need it any longer.
+        notifyTcpClosed(streamId, riceAddressToString(recv.closed.to), riceAddressToString(recv.closed.from));
         break;
     }
     }

@@ -92,6 +92,7 @@ public:
     GRefPtr<GSource> getRecvSourceForStream(unsigned);
 
     void notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol, const String&, const String&, std::span<const uint8_t>);
+    void notifyTcpClosed(unsigned streamId, const String&, const String&);
 
     void allocateSocket(unsigned, unsigned, WebCore::RTCIceProtocol, const String&, const String&);
     void removeSocket(unsigned, unsigned, WebCore::RTCIceProtocol, const String&, const String&);

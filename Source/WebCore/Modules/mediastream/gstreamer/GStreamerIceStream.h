@@ -55,6 +55,7 @@ void webkitGstWebRTCIceStreamReset(WebKitGstIceStream*);
 
 void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream*, unsigned riceStreamId, WebCore::RTCIceProtocol, String&&, String&&, std::span<const uint8_t>);
 void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream*, unsigned riceStreamId, unsigned componentId, WebCore::RTCIceProtocol, String&&, String&&, String&&);
+void webkitGstWebRTCIceStreamHandleTcpClosed(const WebKitGstIceStream*, unsigned riceStreamId, String&&, String&&);
 
 // The one that carries the media.
 GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream*);

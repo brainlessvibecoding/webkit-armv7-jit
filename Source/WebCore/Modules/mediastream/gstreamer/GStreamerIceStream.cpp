@@ -470,6 +470,21 @@ void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream* str
     rice_stream_handle_allocated_socket(riceStream.get(), componentId, transport, riceFrom.get(), riceTo.get(), riceSocket.release(), now.nanoseconds());
 }
 
+void webkitGstWebRTCIceStreamHandleTcpClosed(const WebKitGstIceStream* stream, unsigned riceStreamId, String&& from, String&& to)
+{
+    GST_DEBUG_OBJECT(stream, "TCP connection from %s to %s was closed", from.utf8().data(), to.utf8().data());
+    auto riceStream = findRiceStream(stream, riceStreamId);
+    if (!riceStream) [[unlikely]]
+        return;
+
+    auto riceFrom = riceAddressFromString(from);
+    auto riceTo = riceAddressFromString(to);
+    if (!riceFrom || !riceTo) [[unlikely]]
+        return;
+    auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
+    rice_stream_handle_tcp_closed(riceStream.get(), riceFrom.get(), riceTo.get(), now.nanoseconds());
+}
+
 GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream* stream)
 {
     Locker locker { stream->priv->generationsLock };
