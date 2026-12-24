@@ -165,8 +165,8 @@ public:
 
     FetchOptions::Credentials credentials() const { return m_credentials; }
 
-    void releaseMemory(Synchronous);
-    static void releaseMemoryInWorkers(Synchronous);
+    void releaseMemory(Synchronous, bool deleteCode);
+    static void releaseMemoryInWorkers(Synchronous, bool deleteCode);
     static void dumpGCHeapForWorkers();
 
     void setMainScriptSourceProvider(ScriptBufferSourceProvider&);
@@ -194,7 +194,7 @@ private:
 
     bool isWorkerGlobalScope() const final { return true; }
 
-    void deleteJSCodeAndGC(Synchronous);
+    void deleteJSCodeAndGC(Synchronous, bool deleteCode);
     void clearDecodedScriptData();
 
     URL completeURL(const String&, ForceUTF8 = ForceUTF8::No) const final;

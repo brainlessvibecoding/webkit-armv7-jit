@@ -115,6 +115,19 @@ static void releaseNoncriticalMemory(MaintainMemoryCache maintainMemoryCache)
 #endif
 }
 
+// Compiling everything again costs more than the code takes when the pressure lasts and this is called every few seconds.
+static bool shouldDeleteCode()
+{
+    static constexpr auto minimumInterval = 1_min;
+    static NeverDestroyed<MonotonicTime> lastDeletionTime { MonotonicTime::fromRawSeconds(0) };
+
+    auto now = MonotonicTime::now();
+    if (MemoryPressureHandler::singleton().isUnderMemoryPressure() && lastDeletionTime.get() && now - lastDeletionTime.get() < minimumInterval)
+        return false;
+    lastDeletionTime.get() = now;
+    return true;
+}
+
 static void releaseCriticalMemory(Synchronous synchronous, MaintainBackForwardCache maintainBackForwardCache, MaintainMemoryCache maintainMemoryCache)
 {
     // Right now, the only reason we call release critical memory while not under memory pressure is if the process is about to be suspended.
@@ -152,7 +165,10 @@ static void releaseCriticalMemory(Synchronous synchronous, MaintainBackForwardCa
             pluginDocument->releaseMemory();
     }
 
-    if (synchronous == Synchronous::Yes)
+    bool deleteCode = shouldDeleteCode();
+    if (!deleteCode) {
+        // Garbage is still collected below.
+    } else if (synchronous == Synchronous::Yes)
         GarbageCollectionController::singleton().deleteAllCode(JSC::PreventCollectionAndDeleteAllCode);
     else
         GarbageCollectionController::singleton().deleteAllCode(JSC::DeleteAllCodeIfNotCollecting);
@@ -172,7 +188,7 @@ static void releaseCriticalMemory(Synchronous synchronous, MaintainBackForwardCa
 #endif
     }
 
-    WorkerGlobalScope::releaseMemoryInWorkers(synchronous);
+    WorkerGlobalScope::releaseMemoryInWorkers(synchronous, deleteCode);
 }
 
 void releaseMemory(Critical critical, Synchronous synchronous, MaintainBackForwardCache maintainBackForwardCache, MaintainMemoryCache maintainMemoryCache)

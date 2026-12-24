@@ -638,19 +638,20 @@ Ref<WorkerThread> WorkerGlobalScope::thread() const
     return downcast<WorkerThread>(workerOrWorkletThread()).releaseNonNull();
 }
 
-void WorkerGlobalScope::releaseMemory(Synchronous synchronous)
+void WorkerGlobalScope::releaseMemory(Synchronous synchronous, bool deleteCode)
 {
     ASSERT(isContextThread());
-    deleteJSCodeAndGC(synchronous);
+    deleteJSCodeAndGC(synchronous, deleteCode);
     clearDecodedScriptData();
 }
 
-void WorkerGlobalScope::deleteJSCodeAndGC(Synchronous synchronous)
+void WorkerGlobalScope::deleteJSCodeAndGC(Synchronous synchronous, bool deleteCode)
 {
     ASSERT(isContextThread());
 
     JSC::JSLockHolder lock(vm());
-    vm().deleteAllCode(JSC::DeleteAllCodeIfNotCollecting);
+    if (deleteCode)
+        vm().deleteAllCode(JSC::DeleteAllCodeIfNotCollecting);
 
     if (synchronous == Synchronous::Yes) {
         if (!vm().heap.currentThreadIsDoingGCWork()) {
@@ -668,12 +669,12 @@ void WorkerGlobalScope::deleteJSCodeAndGC(Synchronous synchronous)
     vm().heap.reportAbandonedObjectGraph();
 }
 
-void WorkerGlobalScope::releaseMemoryInWorkers(Synchronous synchronous)
+void WorkerGlobalScope::releaseMemoryInWorkers(Synchronous synchronous, bool deleteCode)
 {
     Locker locker { allWorkerGlobalScopeIdentifiersLock };
     for (auto& globalScopeIdentifier : allWorkerGlobalScopeIdentifiers()) {
-        postTaskTo(globalScopeIdentifier, [synchronous](auto& context) {
-            downcast<WorkerGlobalScope>(context).releaseMemory(synchronous);
+        postTaskTo(globalScopeIdentifier, [synchronous, deleteCode](auto& context) {
+            downcast<WorkerGlobalScope>(context).releaseMemory(synchronous, deleteCode);
         });
     }
 }
