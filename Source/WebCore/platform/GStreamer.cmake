@@ -209,7 +209,7 @@ if (ENABLE_SPEECH_SYNTHESIS)
             ${Flite_INCLUDE_DIRS}
         )
         list(APPEND WebCore_LIBRARIES
-            ${Flite_LIBRARIES}
+            ${Flite_LIBRARY}
         )
     endif ()
 endif ()

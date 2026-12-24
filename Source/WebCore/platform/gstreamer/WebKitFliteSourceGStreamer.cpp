@@ -24,18 +24,16 @@
 #include "GStreamerCommon.h"
 #include "GUniquePtrFlite.h"
 #include "PlatformSpeechSynthesisVoice.h"
+#include <dlfcn.h>
 #include <wtf/DataMutex.h>
 #include <wtf/glib/WTFGType.h>
 
-extern "C" {
-/* There is no header for Flite functions below */
-extern void usenglish_init(cst_voice*);
-extern cst_lexicon* cmulex_init(void);
-extern cst_voice* register_cmu_us_kal(const char*);
-extern cst_voice* register_cmu_us_awb(const char*);
-extern cst_voice* register_cmu_us_rms(const char*);
-extern cst_voice* register_cmu_us_slt(const char*);
-}
+// The voices and the language data are large and full of relocations, so their libraries
+// are loaded when speech is first used, not at the start of every process.
+// There is no header for these Flite functions.
+using LanguageInitFunction = void (*)(cst_voice*);
+using LexiconInitFunction = cst_lexicon* (*)();
+using VoiceRegisterFunction = cst_voice* (*)(const char*);
 
 using namespace WebCore;
 
@@ -86,16 +84,23 @@ static GstStaticPadTemplate fliteSrcTemplate = GST_STATIC_PAD_TEMPLATE("src",
 WEBKIT_DEFINE_TYPE_WITH_CODE(WebKitFliteSrc, webkit_flite_src, GST_TYPE_BASE_SRC,
     GST_DEBUG_CATEGORY_INIT(webkit_flite_src_debug, "webkitflitesrc", 0, "flitesrc element"));
 
-// To add more voices, add voice register functions here.
-using VoiceRegisterFunction = Function<cst_voice*(const char*)>;
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN // GLib port
-static VoiceRegisterFunction voiceRegisterFunctions[] = {
-    register_cmu_us_kal,
-    register_cmu_us_slt,
-    register_cmu_us_rms,
-    register_cmu_us_awb,
+template<typename FunctionType>
+static FunctionType loadFliteFunction(const char* library, const char* name)
+{
+    void* handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    auto function = handle ? reinterpret_cast<FunctionType>(dlsym(handle, name)) : nullptr;
+    if (!function)
+        GST_WARNING("Unable to load %s from %s: %s", name, library, dlerror());
+    return function;
+}
+
+// To add more voices, add their libraries and register functions here.
+static constexpr std::array voiceRegisterFunctions {
+    std::pair { "libflite_cmu_us_kal.so.1", "register_cmu_us_kal" },
+    std::pair { "libflite_cmu_us_slt.so.1", "register_cmu_us_slt" },
+    std::pair { "libflite_cmu_us_rms.so.1", "register_cmu_us_rms" },
+    std::pair { "libflite_cmu_us_awb.so.1", "register_cmu_us_awb" },
 };
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 static void webkitFliteSrcReset(WebKitFliteSrc* src)
 {
@@ -222,13 +227,10 @@ static Vector<GUniquePtr<cst_voice>>& fliteVoices()
     static Vector<GUniquePtr<cst_voice>> voices;
     static std::once_flag onceFlag;
     std::call_once(onceFlag, [] {
-        WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN // GTK/WPE
-        const unsigned voiceRegisterFunctionCount = sizeof(voiceRegisterFunctions) / sizeof(VoiceRegisterFunction);
-        for (unsigned i = 0; i < voiceRegisterFunctionCount; ++i) {
-            GUniquePtr<cst_voice> voice(voiceRegisterFunctions[i](nullptr));
-            voices.append(WTF::move(voice));
+        for (auto [library, name] : voiceRegisterFunctions) {
+            if (auto registerVoice = loadFliteFunction<VoiceRegisterFunction>(library, name))
+                voices.append(GUniquePtr<cst_voice>(registerVoice(nullptr)));
         }
-        WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     });
     return voices;
 }
@@ -253,12 +255,18 @@ Vector<Ref<PlatformSpeechSynthesisVoice>>& ensureFliteVoicesInitialized()
     std::call_once(onceFlag, [] {
         flite_init();
 
-        flite_add_lang("eng", usenglish_init, cmulex_init);
-        flite_add_lang("usenglish", usenglish_init, cmulex_init);
+        auto usenglishInit = loadFliteFunction<LanguageInitFunction>("libflite_usenglish.so.1", "usenglish_init");
+        auto cmulexInit = loadFliteFunction<LexiconInitFunction>("libflite_cmulex.so.1", "cmulex_init");
+        if (!usenglishInit || !cmulexInit)
+            return;
+
+        flite_add_lang("eng", usenglishInit, cmulexInit);
+        flite_add_lang("usenglish", usenglishInit, cmulexInit);
 
         for (auto& voice : fliteVoices())
             voiceList.append(PlatformSpeechSynthesisVoice::create(""_s, String::fromUTF8(voice->name), "en-US"_s, false, false));
-        voiceList[0]->setIsDefault(true);
+        if (!voiceList.isEmpty())
+            voiceList[0]->setIsDefault(true);
     });
     return voiceList;
 }
@@ -267,14 +275,14 @@ void webKitFliteSrcSetUtterance(WebKitFliteSrc* src, const PlatformSpeechSynthes
 {
     WebKitFliteSrcPrivate* priv = src->priv;
 
-    ASSERT(!fliteVoices().isEmpty());
-
     cst_voice* voice = nullptr;
     if (platformSpeechSynthesisVoice && !platformSpeechSynthesisVoice->name().isEmpty())
         voice = fliteVoice(platformSpeechSynthesisVoice->name());
 
     // We use the first registered voice as default, where no voice is specified.
-    priv->currentVoice = voice ? voice : fliteVoices()[0].get();
+    if (!voice && !fliteVoices().isEmpty())
+        voice = fliteVoices()[0].get();
+    priv->currentVoice = voice;
     priv->text = text;
 }
 
