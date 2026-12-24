@@ -31,6 +31,7 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/webrtc/ice.h>
 #include <gst/webrtc/webrtc.h>
+#include <wtf/Lock.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/glib/WTFGType.h>
@@ -39,11 +40,14 @@
 using namespace WTF;
 using namespace WebCore;
 
+using RiceCandidatePair = std::pair<GUniquePtr<RiceCandidate>, GUniquePtr<RiceCandidate>>;
+
 typedef struct _WebKitGstIceTransportPrivate {
     GThreadSafeWeakPtr<WebKitGstIceAgent> agent;
     GThreadSafeWeakPtr<WebKitGstIceStream> stream;
     bool isController;
-    std::pair<GUniquePtr<RiceCandidate>, GUniquePtr<RiceCandidate>> selectedPair;
+    Lock selectedPairLock;
+    RiceCandidatePair selectedPair WTF_GUARDED_BY_LOCK(selectedPairLock);
     GRefPtr<GstElement> src;
     GRefPtr<GstElement> sink;
 } WebKitGstIceTransportPrivate;
@@ -178,8 +182,18 @@ void webkitGstWebRTCIceTransportHandleIncomingData(WebKitGstIceTransport* transp
 
 void webkitGstWebRTCIceTransportNewSelectedPair(WebKitGstIceTransport* transport, const RiceAgentSelectedPair& pair)
 {
-    transport->priv->selectedPair = { GUniquePtr<RiceCandidate>(rice_candidate_copy(&pair.local)), GUniquePtr<RiceCandidate>(rice_candidate_copy(&pair.remote)) };
+    {
+        Locker locker { transport->priv->selectedPairLock };
+        transport->priv->selectedPair = { GUniquePtr<RiceCandidate>(rice_candidate_copy(&pair.local)), GUniquePtr<RiceCandidate>(rice_candidate_copy(&pair.remote)) };
+    }
     gst_webrtc_ice_transport_selected_pair_change(GST_WEBRTC_ICE_TRANSPORT(transport));
+}
+
+static RiceCandidatePair copySelectedPair(WebKitGstIceTransport* transport)
+{
+    Locker locker { transport->priv->selectedPairLock };
+    const auto& [local, remote] = transport->priv->selectedPair;
+    return { GUniquePtr<RiceCandidate>(rice_candidate_copy(local.get())), GUniquePtr<RiceCandidate>(rice_candidate_copy(remote.get())) };
 }
 
 static void populateCandidateStats(const RiceCandidate* candidate, GstWebRTCICECandidateStats* gstStats)
@@ -268,8 +282,8 @@ static void fillCredentials(const GRefPtr<RiceStream>& stream, bool isLocal, Gst
 
 bool webkitGstWebRTCIceTransportGetSelectedPair(WebKitGstIceTransport* transport, GstWebRTCICECandidateStats** localStats, GstWebRTCICECandidateStats** remoteStats)
 {
-    const auto& [localCandidate, remoteCandidate] = transport->priv->selectedPair;
-    if (!localCandidate || !remoteStats) [[unlikely]]
+    auto [localCandidate, remoteCandidate] = copySelectedPair(transport);
+    if (!localCandidate || !remoteCandidate) [[unlikely]]
         return false;
 
     auto iceStream = transport->priv->stream.get();
@@ -324,7 +338,7 @@ static GstWebRTCICECandidatePair* webkitGstWebRTCIceTransportGetSelectedCandidat
 
     auto riceStream = webkitGstWebRTCIceStreamGetRiceStream(iceStream.get());
     GstWebRTCICECandidatePair* candidatesPair = g_new0(GstWebRTCICECandidatePair, 1);
-    auto& [localCandidate, remoteCandidate] = transport->priv->selectedPair;
+    auto [localCandidate, remoteCandidate] = copySelectedPair(transport);
     if (localCandidate)
         candidatesPair->local = riceCandidateToGst(localCandidate.get(), riceStream, true);
     if (remoteCandidate)
