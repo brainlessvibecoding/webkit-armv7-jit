@@ -128,7 +128,7 @@ void webkitGstWebRTCIceAgentSend(WebKitGstIceAgent*, unsigned, WebCore::RTCIcePr
 void webkitGstWebRTCIceAgentWakeup(WebKitGstIceAgent*);
 GRefPtr<RiceStream> webkitGstWebRTCIceAgentCreateRiceStream(WebKitGstIceAgent*);
 void webkitGstWebRTCIceAgentFinalizeRiceStream(WebKitGstIceAgent*, unsigned riceStreamId);
-void webkitGstWebRTCIceAgentRetireRiceStream(WebKitGstIceAgent*, const WebKitGstIceStream*, unsigned riceStreamId);
+void webkitGstWebRTCIceAgentResetStreams(WebKitGstIceAgent*);
 void webkitGstWebRTCIceAgentSetTypeOfService(WebKitGstIceAgent*, unsigned riceStreamId, unsigned);
 void webkitGstWebRTCIceAgentGatheringDoneForStream(WebKitGstIceAgent*, unsigned);
 void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent*, unsigned, RiceAgentGatheredCandidate&);

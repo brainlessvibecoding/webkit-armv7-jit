@@ -474,16 +474,10 @@ static Expected<CandidateAddress, ExceptionData> getCandidateAddress(StringView 
 
 static void webkitGstWebRTCIceAgentAddCandidate(GstWebRTCICE* ice, GstWebRTCICEStream* iceStream, const gchar* candidateSdp, GstPromise* promise)
 {
-    GRefPtr riceStream = webkitGstWebRTCIceStreamGetRiceStreamForRemoteCandidates(WEBKIT_GST_WEBRTC_ICE_STREAM(iceStream));
-    if (!riceStream) [[unlikely]] {
-        GST_DEBUG_OBJECT(ice, "ICE stream not found");
-        if (promise)
-            gst_promise_reply(promise, nullptr);
-        return;
-    }
+    auto stream = WEBKIT_GST_WEBRTC_ICE_STREAM(iceStream);
     if (!candidateSdp) {
         GST_DEBUG_OBJECT(ice, "Signaling end-of-candidates");
-        rice_stream_end_of_remote_candidates(riceStream.get());
+        webkitGstWebRTCIceStreamEndOfRemoteCandidates(stream);
         if (promise)
             gst_promise_reply(promise, nullptr);
         return;
@@ -491,10 +485,8 @@ static void webkitGstWebRTCIceAgentAddCandidate(GstWebRTCICE* ice, GstWebRTCICES
 
     GST_DEBUG_OBJECT(ice, "Processing SDP ICE candidate: %s", candidateSdp);
     auto backend = WEBKIT_GST_WEBRTC_ICE_BACKEND(ice);
-    GUniquePtr<RiceCandidate> candidate(rice_candidate_new_from_sdp_string(candidateSdp));
-    if (candidate) {
-        GST_DEBUG_OBJECT(ice, "Adding remote candidate: %s", candidateSdp);
-        rice_stream_add_remote_candidate(riceStream.get(), candidate.get());
+    if (webkitGstWebRTCIceStreamAddRemoteCandidate(stream, candidateSdp)) {
+        GST_DEBUG_OBJECT(ice, "Added remote candidate: %s", candidateSdp);
         g_main_context_wakeup(backend->priv->runLoop->mainContext());
         if (promise)
             gst_promise_reply(promise, nullptr);
@@ -533,7 +525,7 @@ static void webkitGstWebRTCIceAgentAddCandidate(GstWebRTCICE* ice, GstWebRTCICES
         return;
     }
 
-    iceBackend->resolveAddress(WTF::move(localAddress.address), [promise = GRefPtr(promise), riceStream = WTF::move(riceStream), prefix = WTF::move(localAddress.prefix), suffix = WTF::move(localAddress.suffix), weakBackend = GThreadSafeWeakPtr(backend)](auto&& result) mutable {
+    iceBackend->resolveAddress(WTF::move(localAddress.address), [promise = GRefPtr(promise), stream = GRefPtr(iceStream), prefix = WTF::move(localAddress.prefix), suffix = WTF::move(localAddress.suffix), weakBackend = GThreadSafeWeakPtr(backend)](auto&& result) mutable {
         if (result.hasException()) {
             auto& errorMessage = result.exception().message();
             auto errorMessageString = errorMessage.utf8();
@@ -548,9 +540,7 @@ static void webkitGstWebRTCIceAgentAddCandidate(GstWebRTCICE* ice, GstWebRTCICES
         auto newCandidateSdp = makeString(prefix, ' ', result.returnValue(), ' ', suffix);
         auto newCandidateSdpString = newCandidateSdp.utf8();
         GST_DEBUG("SDP for resolved address: %s", newCandidateSdpString.data());
-        GUniquePtr<RiceCandidate> newCandidate(rice_candidate_new_from_sdp_string(newCandidateSdpString.data()));
-        if (newCandidate) {
-            rice_stream_add_remote_candidate(riceStream.get(), newCandidate.get());
+        if (webkitGstWebRTCIceStreamAddRemoteCandidate(WEBKIT_GST_WEBRTC_ICE_STREAM(stream.get()), newCandidateSdpString.data())) {
             if (auto backend = weakBackend.get())
                 webkitGstWebRTCIceAgentWakeup(backend.get());
             if (promise)
@@ -902,16 +892,16 @@ void webkitGstWebRTCIceAgentFinalizeRiceStream(WebKitGstIceAgent* agent, unsigne
         backend->finalizeStream(riceStreamId);
 }
 
-void webkitGstWebRTCIceAgentRetireRiceStream(WebKitGstIceAgent* agent, const WebKitGstIceStream* stream, unsigned riceStreamId)
+void webkitGstWebRTCIceAgentResetStreams(WebKitGstIceAgent* agent)
 {
-    // The peer selects the new pair a bit later than we do, or its last packets are still on the way.
-    static constexpr auto delay = 5_s;
-    agent->priv->runLoop->dispatchAfter(delay, [weakAgent = GThreadSafeWeakPtr(agent), weakStream = GThreadSafeWeakPtr(WEBKIT_GST_WEBRTC_ICE_STREAM(stream)), riceStreamId]() mutable {
-        if (auto stream = weakStream.get())
-            webkitGstWebRTCIceStreamForgetRiceStream(stream.get(), riceStreamId);
-        if (auto agent = weakAgent.get())
-            webkitGstWebRTCIceAgentFinalizeRiceStream(agent.get(), riceStreamId);
-    });
+    Vector<GRefPtr<GstWebRTCICEStream>> streams;
+    {
+        Locker locker { agent->priv->streamsLock };
+        for (auto& stream : agent->priv->streams.values())
+            streams.append(stream->stream);
+    }
+    for (auto& stream : streams)
+        webkitGstWebRTCIceStreamReset(WEBKIT_GST_WEBRTC_ICE_STREAM(stream.get()));
 }
 
 void webkitGstWebRTCIceAgentSetTypeOfService(WebKitGstIceAgent* agent, unsigned riceStreamId, unsigned typeOfService)
@@ -945,10 +935,6 @@ void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent* a
         return;
 
     findStreamAndApply(agent, streamId, [&](const auto* stream) {
-        // The local description has the credentials of the ICE restart already.
-        if (!webkitGstWebRTCIceStreamIsLatestRiceStream(stream, streamId))
-            return;
-
         Locker locker { priv->stateLock };
         if (priv->state >= AgentState::Closing) {
             GST_DEBUG_OBJECT(agent, "Agent %s, no need to notify gathered candidate anymore", priv->state == AgentState::Closed ? "was closed" : "is closing");
@@ -961,10 +947,13 @@ void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent* a
             return;
         }
 
-        GST_DEBUG_OBJECT(agent, "Notifying candidate %s", sdp.utf8());
-        ASSERT(startsWith(sdp.span(), "a="_s));
-        String strippedSdp(sdp.span().subspan(2));
-        priv->onCandidate(GST_WEBRTC_ICE(agent), *sessionId, strippedSdp.utf8().data(), priv->onCandidateData);
+        // The peer has no use for the candidates of the previous credentials when the local description has others.
+        if (webkitGstWebRTCIceStreamIsInLocalDescription(stream, streamId)) {
+            GST_DEBUG_OBJECT(agent, "Notifying candidate %s", sdp.utf8());
+            ASSERT(startsWith(sdp.span(), "a="_s));
+            String strippedSdp(sdp.span().subspan(2));
+            priv->onCandidate(GST_WEBRTC_ICE(agent), *sessionId, strippedSdp.utf8().data(), priv->onCandidateData);
+        }
         webkitGstWebRTCIceStreamAddLocalGatheredCandidate(stream, streamId, candidate.gathered);
     });
 }

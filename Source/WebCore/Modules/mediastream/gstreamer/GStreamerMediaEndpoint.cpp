@@ -478,14 +478,34 @@ static GstWebRTCSignalingState fetchSignalingState(GstElement* webrtcBin)
     return state;
 }
 
+static void appendIceUserFragments(Vector<String>& fragments, const RTCSessionDescription* description)
+{
+    if (!description)
+        return;
+
+    for (auto line : StringView(description->sdp()).split('\n')) {
+        auto attribute = line.trim(isASCIIWhitespace<char16_t>);
+        if (attribute.startsWith("a=ice-ufrag:"_s))
+            fragments.appendIfNotContains(attribute.substring(12).toString());
+    }
+}
+
 void GStreamerMediaEndpoint::restartIce()
 {
     if (isStopped())
         return;
 
+    auto peerConnectionBackend = this->peerConnectionBackend();
+    if (!peerConnectionBackend)
+        return;
+
     // https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-restartice
+    // The descriptions are not read from webrtcbin, it might be setting one now and waiting for this thread.
     GST_DEBUG_OBJECT(m_pipeline.get(), "restarting ICE");
-    m_iceUserFragmentsToReplace = localIceUserFragments();
+    Ref connection = peerConnectionBackend->connection();
+    m_iceUserFragmentsToReplace.clear();
+    appendIceUserFragments(m_iceUserFragmentsToReplace, connection->currentLocalDescription().get());
+    appendIceUserFragments(m_iceUserFragmentsToReplace, connection->pendingLocalDescription().get());
     if (!m_iceUserFragmentsToReplace.isEmpty())
         onNegotiationNeeded();
 }
@@ -511,6 +531,23 @@ Vector<String> GStreamerMediaEndpoint::localIceUserFragments() const
 GUniquePtr<GstStructure> GStreamerMediaEndpoint::offerOptions(bool iceRestart) const
 {
     return GUniquePtr<GstStructure>(gst_structure_new("webrtcbin-offer-options", "ice-restart", G_TYPE_BOOLEAN, iceRestart || !m_iceUserFragmentsToReplace.isEmpty(), nullptr));
+}
+
+void GStreamerMediaEndpoint::resetIceAfterRollback(bool isRollback)
+{
+#if USE(LIBRICE)
+    // The candidates and credentials of a first offer that was rolled back are of no use for the next one.
+    if (!isRollback)
+        return;
+
+    GUniqueOutPtr<GstWebRTCSessionDescription> description;
+    GRefPtr<GstWebRTCICE> agent;
+    g_object_get(m_webrtcBin.get(), "current-local-description", &description.outPtr(), "ice-agent", &agent.outPtr(), nullptr);
+    if (!description && agent && WEBKIT_IS_GST_WEBRTC_ICE_BACKEND(agent.get()))
+        webkitGstWebRTCIceAgentResetStreams(WEBKIT_GST_WEBRTC_ICE_BACKEND(agent.get()));
+#else
+    UNUSED_PARAM(isRollback);
+#endif
 }
 
 void GStreamerMediaEndpoint::localIceUserFragmentsChanged()
@@ -917,7 +954,8 @@ void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* 
         GST_WARNING_OBJECT(m_pipeline.get(), "Unlinked outgoing sources lingering");
     gst_element_set_state(m_pipeline.get(), GST_STATE_PLAYING);
 
-    setDescription(initialDescription.get(), DescriptionType::Local, [protectedThis = Ref(*this), this, initialSDP = WTF::move(initialSDP), remoteDescriptionSdp = WTF::move(remoteDescriptionSdp), remoteDescriptionSdpType = WTF::move(remoteDescriptionSdpType)](const GstSDPMessage& message) {
+    bool isRollback = initialDescription->type() == RTCSdpType::Rollback;
+    setDescription(initialDescription.get(), DescriptionType::Local, [protectedThis = Ref(*this), this, isRollback, initialSDP = WTF::move(initialSDP), remoteDescriptionSdp = WTF::move(remoteDescriptionSdp), remoteDescriptionSdpType = WTF::move(remoteDescriptionSdpType)](const GstSDPMessage& message) {
         if (protectedThis->isStopped())
             return;
         auto peerConnectionBackend = protectedThis->peerConnectionBackend();
@@ -964,6 +1002,7 @@ void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* 
             maxMessageSize = static_cast<double>(maxMessageSizeValue);
         }
 
+        resetIceAfterRollback(isRollback);
         localIceUserFragmentsChanged();
         peerConnectionBackend->setLocalDescriptionSucceeded(WTF::move(descriptions), WTF::move(transceiverStates), transport ? makeUnique<GStreamerSctpTransportBackend>(WTF::move(transport)) : nullptr, maxMessageSize);
     }, [protectedThis = Ref(*this), this](const GError* error) {
@@ -1050,7 +1089,8 @@ void GStreamerMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
         linkOutgoingSources(sdpMessage.get(), DescriptionType::Remote);
     }
 
-    setDescription(&description, DescriptionType::Remote, [protectedThis = Ref(*this), this, initialSDP = WTF::move(initialSDP), localDescriptionSdp = WTF::move(localDescriptionSdp), localDescriptionSdpType = WTF::move(localDescriptionSdpType)](const GstSDPMessage& message) {
+    bool isRollback = description.type() == RTCSdpType::Rollback;
+    setDescription(&description, DescriptionType::Remote, [protectedThis = Ref(*this), this, isRollback, initialSDP = WTF::move(initialSDP), localDescriptionSdp = WTF::move(localDescriptionSdp), localDescriptionSdpType = WTF::move(localDescriptionSdpType)](const GstSDPMessage& message) {
         if (protectedThis->isStopped())
             return;
         auto peerConnectionBackend = this->peerConnectionBackend();
@@ -1109,6 +1149,7 @@ void GStreamerMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
             maxMessageSize = static_cast<double>(maxMessageSizeValue);
         }
 
+        resetIceAfterRollback(isRollback);
         localIceUserFragmentsChanged();
         peerConnectionBackend->setRemoteDescriptionSucceeded(WTF::move(descriptions), WTF::move(transceiverStates), transport ? makeUnique<GStreamerSctpTransportBackend>(WTF::move(transport)) : nullptr, maxMessageSize);
     }, [protectedThis = Ref(*this), this](const GError* error) {

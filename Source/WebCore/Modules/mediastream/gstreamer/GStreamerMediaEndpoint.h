@@ -216,6 +216,7 @@ private:
     Vector<String> localIceUserFragments() const;
     GUniquePtr<GstStructure> offerOptions(bool iceRestart) const;
     void localIceUserFragmentsChanged();
+    void resetIceAfterRollback(bool isRollback);
 
 #if !RELEASE_LOG_DISABLED
     Timer m_statsLogTimer;

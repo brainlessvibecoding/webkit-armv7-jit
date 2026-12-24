@@ -47,16 +47,19 @@ GstWebRTCICETransport* webkitGstWebRTCIceStreamFindTransport(GstWebRTCICEStream*
 
 // An ICE restart gives the stream another librice stream, with its own ID, credentials, candidates and sockets.
 bool webkitGstWebRTCIceStreamHasRiceStream(const WebKitGstIceStream*, unsigned riceStreamId);
-bool webkitGstWebRTCIceStreamIsLatestRiceStream(const WebKitGstIceStream*, unsigned riceStreamId);
+// Its candidates are for the peer.
+bool webkitGstWebRTCIceStreamIsInLocalDescription(const WebKitGstIceStream*, unsigned riceStreamId);
 Vector<unsigned> webkitGstWebRTCIceStreamGetRiceStreamIds(const WebKitGstIceStream*);
-void webkitGstWebRTCIceStreamForgetRiceStream(const WebKitGstIceStream*, unsigned riceStreamId);
+// The first offer was rolled back, nothing is negotiated.
+void webkitGstWebRTCIceStreamReset(WebKitGstIceStream*);
 
 void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream*, unsigned riceStreamId, WebCore::RTCIceProtocol, String&&, String&&, std::span<const uint8_t>);
 void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream*, unsigned riceStreamId, unsigned componentId, WebCore::RTCIceProtocol, String&&, String&&, String&&);
 
-// The one that carries the media, and the one that the candidates of the peer belong to.
+// The one that carries the media.
 GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream*);
-GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStreamForRemoteCandidates(WebKitGstIceStream*);
+bool webkitGstWebRTCIceStreamAddRemoteCandidate(WebKitGstIceStream*, const char* sdp);
+void webkitGstWebRTCIceStreamEndOfRemoteCandidates(WebKitGstIceStream*);
 bool webkitGstWebRTCIceStreamSetLocalCredentials(WebKitGstIceStream*, const char* ufrag, const char* pwd);
 bool webkitGstWebRTCIceStreamSetRemoteCredentials(WebKitGstIceStream*, const char* ufrag, const char* pwd);
 void webkitGstWebRTCIceStreamSetTypeOfService(WebKitGstIceStream*, unsigned);
