@@ -95,6 +95,7 @@ public:
 
     bool hasSinkPad(GStreamerRtpSenderBackend&) const;
     void recycleTransceiverForSenderTrack(GStreamerRtpSenderBackend&, GStreamerRtpTransceiverBackend&, MediaStreamTrack&, const FixedVector<String>&);
+    void createSourceForReplacedTrack(GStreamerRtpSenderBackend&, MediaStreamTrack&);
 
     struct Backends {
         RefPtr<GStreamerRtpSenderBackend> senderBackend;

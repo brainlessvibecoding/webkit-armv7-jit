@@ -1437,6 +1437,25 @@ void GStreamerMediaEndpoint::recycleTransceiverForSenderTrack(GStreamerRtpSender
     g_object_set(transceiver, "codec-preferences", codecPreferences.get(), nullptr);
 }
 
+void GStreamerMediaEndpoint::createSourceForReplacedTrack(GStreamerRtpSenderBackend& sender, MediaStreamTrack& track)
+{
+    if (isStopped())
+        return;
+
+    auto transceiver = transceiverBackendFromSender(sender);
+    if (!transceiver || hasSinkPad(sender)) {
+        GST_WARNING_OBJECT(m_pipeline.get(), "Sender %" GST_PTR_FORMAT " can't get a new source", sender.rtcSender());
+        return;
+    }
+
+    recycleTransceiverForSenderTrack(sender, *transceiver, track, { });
+
+    // The source is linked at the next local description. Ask for one if the peer expects media already.
+    auto direction = transceiver->currentDirection();
+    if (direction == RTCRtpTransceiverDirection::Sendrecv || direction == RTCRtpTransceiverDirection::Sendonly)
+        onNegotiationNeeded();
+}
+
 void GStreamerMediaEndpoint::doCreateOffer(const RTCOfferOptions& options)
 {
     // https://gitlab.freedesktop.org/gstreamer/gst-plugins-bad/-/merge_requests/1877

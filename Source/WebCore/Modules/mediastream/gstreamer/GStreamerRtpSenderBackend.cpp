@@ -25,6 +25,7 @@
 #include "ContextDestructionObserverInlines.h"
 #include "GStreamerDTMFSenderBackend.h"
 #include "GStreamerDtlsTransportBackend.h"
+#include "GStreamerMediaEndpoint.h"
 #include "GStreamerPeerConnectionBackend.h"
 #include "GStreamerRtpSenderTransformBackend.h"
 #include "GStreamerWebRTCUtils.h"
@@ -165,6 +166,8 @@ bool GStreamerRtpSenderBackend::replaceTrack(RTCRtpSender& sender, MediaStreamTr
         source->replaceTrack(newTrack);
     }, [&](std::nullptr_t&) {
         GST_DEBUG_OBJECT(m_rtcSender.get(), "No outgoing source yet");
+        if (newTrack)
+            peerConnectionBackend->m_endpoint->createSourceForReplacedTrack(*this, *newTrack);
     });
 
     peerConnectionBackend->trackWasReplaced(previousTrackId, newTrack ? newTrack->id() : emptyString());
