@@ -452,7 +452,8 @@ void GStreamerPeerConnectionBackend::removeTransceiversNotIn(const Vector<GRefPt
             return false;
 
         // The source of a replaceTrack() would be linked to a transceiver of the next offer.
-        m_endpoint->discardUnlinkedSource(backendFromRTPSender(transceiver.sender()));
+        if (!transceiver.sender().isStopped())
+            m_endpoint->discardUnlinkedSource(backendFromRTPSender(transceiver.sender()));
         return true;
     });
 }
