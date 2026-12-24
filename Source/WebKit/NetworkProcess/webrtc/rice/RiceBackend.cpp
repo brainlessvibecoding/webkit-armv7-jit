@@ -206,69 +206,40 @@ void RiceBackend::notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol 
 }
 
 struct ResolveAddressData {
-    GRefPtr<GResolver> resolver;
-    String address;
     RiceBackend::ResolveCallback callback;
 };
 WEBKIT_DEFINE_ASYNC_DATA_STRUCT(ResolveAddressData);
 
-struct ResolveAddressDataInner {
-    RiceBackend::ResolveCallback callback;
-};
-WEBKIT_DEFINE_ASYNC_DATA_STRUCT(ResolveAddressDataInner);
-
-void RiceBackend::resolveAddress(const String& address, CompletionHandler<void(Expected<String, WebCore::ExceptionData>&&)>&& completionHandler)
-{
-    auto data = createResolveAddressData();
-    data->resolver = adoptGRef(g_resolver_get_default());
-    data->address = address;
-    data->callback = WTF::move(completionHandler);
-    g_main_context_invoke_full(m_runLoop->mainContext(), G_PRIORITY_DEFAULT, reinterpret_cast<GSourceFunc>(+[](gpointer userData) -> gboolean {
-        auto data = reinterpret_cast<ResolveAddressData*>(userData);
-        auto innerData = createResolveAddressDataInner();
-        innerData->callback = WTF::move(data->callback);
-        g_resolver_lookup_by_name_async(data->resolver.get(), data->address.utf8().data(), nullptr,
-            reinterpret_cast<GAsyncReadyCallback>(+[](GResolver* resolver, GAsyncResult* result, gpointer userData) {
-                auto data = reinterpret_cast<ResolveAddressDataInner*>(userData);
-                GUniqueOutPtr<GError> error;
-                GList* addresses = g_resolver_lookup_by_name_finish(resolver, result, &error.outPtr());
-                if (!addresses) {
-                    auto message = makeString("Unable to resolve address: "_s, String::fromUTF8(error->message));
-                    callOnMainRunLoopAndWait([data, message = WTF::move(message)] {
-                        data->callback(makeUnexpected(ExceptionData { ExceptionCode::NetworkError, message }));
-                    });
-                    destroyResolveAddressDataInner(data);
-                    return;
-                }
-
-                // FIXME: We should use all addresses, not only the first one. https://bugs.webkit.org/show_bug.cgi?id=312254
-                GUniquePtr<char> address(g_inet_address_to_string(G_INET_ADDRESS(addresses->data)));
-                callOnMainRunLoopAndWait([data, address = WTF::move(address)] {
-                    data->callback(String::fromUTF8(address.get()));
-                });
-
-                g_resolver_free_addresses(addresses);
-                destroyResolveAddressDataInner(data);
-            }), innerData);
-        return G_SOURCE_REMOVE;
-    }), data, reinterpret_cast<GDestroyNotify>(destroyResolveAddressData));
-}
-
-void RiceBackend::resolveAddressSync(const String& address, CompletionHandler<void(Expected<String, WebCore::ExceptionData>&&)>&& completionHandler)
+void RiceBackend::resolveAddress(const String& address, ResolveCallback&& completionHandler)
 {
     auto resolver = adoptGRef(g_resolver_get_default());
-    GUniqueOutPtr<GError> error;
-    GList* addresses = g_resolver_lookup_by_name(resolver.get(), address.utf8().data(), nullptr, &error.outPtr());
-    if (!addresses) {
-        auto message = makeString("Unable to resolve address: "_s, String::fromUTF8(error->message));
-        completionHandler(makeUnexpected(ExceptionData { ExceptionCode::NetworkError, message }));
-        return;
-    }
+    auto data = createResolveAddressData();
+    data->callback = WTF::move(completionHandler);
+    g_resolver_lookup_by_name_async(resolver.get(), address.utf8().data(), nullptr,
+        reinterpret_cast<GAsyncReadyCallback>(+[](GResolver* resolver, GAsyncResult* result, gpointer userData) {
+            auto data = reinterpret_cast<ResolveAddressData*>(userData);
+            auto callback = WTF::move(data->callback);
+            destroyResolveAddressData(data);
 
-    // FIXME: We should use all addresses, not only the first one. https://bugs.webkit.org/show_bug.cgi?id=312254
-    GUniquePtr<char> result(g_inet_address_to_string(G_INET_ADDRESS(addresses->data)));
-    completionHandler(String::fromUTF8(result.get()));
-    g_resolver_free_addresses(addresses);
+            GUniqueOutPtr<GError> error;
+            GList* addresses = g_resolver_lookup_by_name_finish(resolver, result, &error.outPtr());
+            if (!addresses) {
+                auto message = makeString("Unable to resolve address: "_s, String::fromUTF8(error->message));
+                callback(makeUnexpected(ExceptionData { ExceptionCode::NetworkError, message }));
+                return;
+            }
+
+            // FIXME: We should use all addresses, not only the first one. https://bugs.webkit.org/show_bug.cgi?id=312254
+            GUniquePtr<char> address(g_inet_address_to_string(G_INET_ADDRESS(addresses->data)));
+            g_resolver_free_addresses(addresses);
+            callback(String::fromUTF8(address.get()));
+        }), data);
+}
+
+void RiceBackend::resolveAddressSync(const String& address, ResolveCallback&& completionHandler)
+{
+    // Only the web process waits for the reply.
+    resolveAddress(address, WTF::move(completionHandler));
 }
 
 void RiceBackend::sendData(unsigned streamId, WebCore::RTCIceProtocol protocol, const String& from, const String& to, WebCore::SharedMemory::Handle&& handle)
