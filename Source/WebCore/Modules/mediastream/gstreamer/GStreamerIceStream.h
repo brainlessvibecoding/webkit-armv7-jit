@@ -58,7 +58,9 @@ void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream*, un
 
 // The one that carries the media.
 GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream*);
-bool webkitGstWebRTCIceStreamAddRemoteCandidate(WebKitGstIceStream*, const char* sdp);
+// They go to the latest credentials of the peer, unless the ID names the ones they came for.
+unsigned webkitGstWebRTCIceStreamGetRiceStreamIdForRemoteCandidates(WebKitGstIceStream*);
+bool webkitGstWebRTCIceStreamAddRemoteCandidate(WebKitGstIceStream*, const char* sdp, std::optional<unsigned> riceStreamId = std::nullopt);
 void webkitGstWebRTCIceStreamEndOfRemoteCandidates(WebKitGstIceStream*);
 bool webkitGstWebRTCIceStreamSetLocalCredentials(WebKitGstIceStream*, const char* ufrag, const char* pwd);
 bool webkitGstWebRTCIceStreamSetRemoteCredentials(WebKitGstIceStream*, const char* ufrag, const char* pwd);

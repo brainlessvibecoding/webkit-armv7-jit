@@ -525,7 +525,7 @@ static void webkitGstWebRTCIceAgentAddCandidate(GstWebRTCICE* ice, GstWebRTCICES
         return;
     }
 
-    iceBackend->resolveAddress(WTF::move(localAddress.address), [promise = GRefPtr(promise), stream = GRefPtr(iceStream), prefix = WTF::move(localAddress.prefix), suffix = WTF::move(localAddress.suffix), weakBackend = GThreadSafeWeakPtr(backend)](auto&& result) mutable {
+    iceBackend->resolveAddress(WTF::move(localAddress.address), [promise = GRefPtr(promise), stream = GRefPtr(iceStream), riceStreamId = webkitGstWebRTCIceStreamGetRiceStreamIdForRemoteCandidates(stream), prefix = WTF::move(localAddress.prefix), suffix = WTF::move(localAddress.suffix), weakBackend = GThreadSafeWeakPtr(backend)](auto&& result) mutable {
         if (result.hasException()) {
             auto& errorMessage = result.exception().message();
             auto errorMessageString = errorMessage.utf8();
@@ -540,7 +540,7 @@ static void webkitGstWebRTCIceAgentAddCandidate(GstWebRTCICE* ice, GstWebRTCICES
         auto newCandidateSdp = makeString(prefix, ' ', result.returnValue(), ' ', suffix);
         auto newCandidateSdpString = newCandidateSdp.utf8();
         GST_DEBUG("SDP for resolved address: %s", newCandidateSdpString.data());
-        if (webkitGstWebRTCIceStreamAddRemoteCandidate(WEBKIT_GST_WEBRTC_ICE_STREAM(stream.get()), newCandidateSdpString.data())) {
+        if (webkitGstWebRTCIceStreamAddRemoteCandidate(WEBKIT_GST_WEBRTC_ICE_STREAM(stream.get()), newCandidateSdpString.data(), riceStreamId)) {
             if (auto backend = weakBackend.get())
                 webkitGstWebRTCIceAgentWakeup(backend.get());
             if (promise)

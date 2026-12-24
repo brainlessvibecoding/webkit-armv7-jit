@@ -57,6 +57,7 @@ struct IceGeneration {
     bool gatheringStarted { false };
     bool gatheringDone { false };
     bool isConnected { false };
+    bool hasFailed { false };
 
     // Only one side has given its credentials yet.
     bool isProposed() const { return localCredentials.isSet() != remoteCredentials.isSet(); }
@@ -200,7 +201,7 @@ void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream* ice, unsi
 
     auto priv = ice->priv;
     bool isRestarted = false;
-    std::optional<unsigned> oldestStreamId;
+    Vector<unsigned> oldStreamIds;
     {
         Locker locker { priv->generationsLock };
         auto index = priv->generations.findIf([&](auto& generation) {
@@ -214,8 +215,8 @@ void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream* ice, unsi
             isRestarted = true;
             priv->currentGeneration = index;
             priv->generations[index].isConnected = true;
-            if (index > maximumPreviousGenerations) {
-                oldestStreamId = priv->generations[0].riceStreamId;
+            while (priv->currentGeneration > maximumPreviousGenerations) {
+                oldStreamIds.append(priv->generations[0].riceStreamId);
                 priv->generations.removeAt(0);
                 priv->currentGeneration--;
             }
@@ -228,10 +229,11 @@ void webkitGstWebRTCIceStreamNewSelectedPair(const WebKitGstIceStream* ice, unsi
             gst_webrtc_ice_transport_connection_state_change(transport.get(), GST_WEBRTC_ICE_CONNECTION_STATE_CONNECTED);
     }
 
-    if (!oldestStreamId)
+    auto agent = priv->agent.get();
+    if (!agent)
         return;
-    if (auto agent = priv->agent.get())
-        webkitGstWebRTCIceAgentFinalizeRiceStream(agent.get(), *oldestStreamId);
+    for (auto oldStreamId : oldStreamIds)
+        webkitGstWebRTCIceAgentFinalizeRiceStream(agent.get(), oldStreamId);
 }
 
 // During an ICE restart the state of the transport is the one of the generation that carries the media as long as it is
@@ -247,6 +249,7 @@ static bool shouldReportComponentState(WebKitGstIceStreamPrivate* priv, unsigned
 
     bool isLast = index == priv->generations.size() - 1;
     auto& current = priv->generations[priv->currentGeneration];
+    priv->generations[index].hasFailed = state == RICE_COMPONENT_CONNECTION_STATE_FAILED;
     if (index > priv->currentGeneration) {
         // Its selected pair reports that it is connected.
         if (state == RICE_COMPONENT_CONNECTION_STATE_CONNECTED || current.isConnected)
@@ -255,7 +258,7 @@ static bool shouldReportComponentState(WebKitGstIceStreamPrivate* priv, unsigned
     }
 
     current.isConnected = state == RICE_COMPONENT_CONNECTION_STATE_CONNECTED;
-    if (state == RICE_COMPONENT_CONNECTION_STATE_FAILED && !isLast && priv->generations.last().isNegotiated())
+    if (state == RICE_COMPONENT_CONNECTION_STATE_FAILED && !isLast && priv->generations.last().isNegotiated() && !priv->generations.last().hasFailed)
         state = RICE_COMPONENT_CONNECTION_STATE_CONNECTING;
     return true;
 }
@@ -473,8 +476,16 @@ GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream* st
     return stream->priv->generations[stream->priv->currentGeneration].riceStream;
 }
 
-static IceGeneration& generationForRemoteCandidates(WebKitGstIceStreamPrivate* priv) WTF_REQUIRES_LOCK(priv->generationsLock)
+static IceGeneration& generationForRemoteCandidates(WebKitGstIceStreamPrivate* priv, std::optional<unsigned> riceStreamId = std::nullopt) WTF_REQUIRES_LOCK(priv->generationsLock)
 {
+    if (riceStreamId) {
+        auto index = priv->generations.findIf([&](auto& generation) {
+            return generation.riceStreamId == *riceStreamId;
+        });
+        if (index != notFound)
+            return priv->generations[index];
+    }
+
     auto index = priv->generations.reverseFindIf([](auto& generation) {
         return generation.remoteCredentials.isSet();
     });
@@ -487,14 +498,20 @@ static void addRemoteCandidate(RiceStream* riceStream, const CString& sdp)
         rice_stream_add_remote_candidate(riceStream, candidate.get());
 }
 
-bool webkitGstWebRTCIceStreamAddRemoteCandidate(WebKitGstIceStream* stream, const char* sdp)
+unsigned webkitGstWebRTCIceStreamGetRiceStreamIdForRemoteCandidates(WebKitGstIceStream* stream)
+{
+    Locker locker { stream->priv->generationsLock };
+    return generationForRemoteCandidates(stream->priv).riceStreamId;
+}
+
+bool webkitGstWebRTCIceStreamAddRemoteCandidate(WebKitGstIceStream* stream, const char* sdp, std::optional<unsigned> riceStreamId)
 {
     GUniquePtr<RiceCandidate> candidate(rice_candidate_new_from_sdp_string(sdp));
     if (!candidate)
         return false;
 
     Locker locker { stream->priv->generationsLock };
-    auto& generation = generationForRemoteCandidates(stream->priv);
+    auto& generation = generationForRemoteCandidates(stream->priv, riceStreamId);
     generation.remoteCandidates.appendIfNotContains(CString { unsafeSpan(sdp) });
     rice_stream_add_remote_candidate(generation.riceStream.get(), candidate.get());
     return true;
@@ -524,7 +541,7 @@ static bool setCredentials(WebKitGstIceStream* stream, IceCredentials IceGenerat
         return false;
 
     IceCredentials credentials { CString { unsafeSpan(ufrag) }, CString { unsafeSpan(pwd) } };
-    std::optional<unsigned> abandonedStreamId;
+    Vector<unsigned> abandonedStreamIds;
     {
         Locker locker { priv->generationsLock };
         auto& generations = priv->generations;
@@ -532,7 +549,7 @@ static bool setCredentials(WebKitGstIceStream* stream, IceCredentials IceGenerat
 
         // This side offered to restart, and now it does not or it does with other credentials.
         if (!isSet && (generations.last().*side).isSet() && generations.last().isProposed() && generations.size() > 1) {
-            abandonedStreamId = generations.last().riceStreamId;
+            abandonedStreamIds.append(generations.last().riceStreamId);
             generations.removeLast();
             isSet = generations.last().*side == credentials;
         }
@@ -541,6 +558,12 @@ static bool setCredentials(WebKitGstIceStream* stream, IceCredentials IceGenerat
             if (generations.last().isNegotiated()) {
                 generations.append(createGeneration(agent.get()));
                 GST_DEBUG_OBJECT(stream, "Restarting ICE with stream %u", generations.last().riceStreamId);
+
+                // Of those that have not connected yet, only the one before is of use, when this one is rolled back.
+                while (generations.size() > priv->currentGeneration + 3) {
+                    abandonedStreamIds.append(generations[priv->currentGeneration + 1].riceStreamId);
+                    generations.removeAt(priv->currentGeneration + 1);
+                }
             }
 
             auto& generation = generations.last();
@@ -560,10 +583,10 @@ static bool setCredentials(WebKitGstIceStream* stream, IceCredentials IceGenerat
         }
     }
 
-    if (abandonedStreamId) {
-        webkitGstWebRTCIceAgentFinalizeRiceStream(agent.get(), *abandonedStreamId);
+    for (auto abandonedStreamId : abandonedStreamIds)
+        webkitGstWebRTCIceAgentFinalizeRiceStream(agent.get(), abandonedStreamId);
+    if (!abandonedStreamIds.isEmpty())
         updateGatheringState(priv);
-    }
     return true;
 }
 
