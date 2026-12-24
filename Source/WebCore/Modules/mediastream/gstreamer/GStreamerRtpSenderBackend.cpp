@@ -157,10 +157,6 @@ bool GStreamerRtpSenderBackend::replaceTrack(RTCRtpSender& sender, MediaStreamTr
     if (!peerConnectionBackend)
         return false;
 
-    peerConnectionBackend->setReconfiguring(true);
-    // FIXME: We might want to set the reconfiguring flag back to false once the webrtcbin sink pad
-    // has renegotiated its caps. Perhaps a pad probe can be used for this.
-
     auto previousTrackId = sender.trackId();
     RefPtr newTrack = track;
     switchOn(m_source, [&](Ref<RealtimeOutgoingAudioSourceGStreamer>& source) {

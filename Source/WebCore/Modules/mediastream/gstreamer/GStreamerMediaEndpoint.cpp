@@ -2328,11 +2328,6 @@ void GStreamerMediaEndpoint::onNegotiationNeeded()
         if (!peerConnectionBackend)
             return;
 
-        if (peerConnectionBackend->isReconfiguring()) {
-            GST_DEBUG_OBJECT(m_pipeline.get(), "replaceTrack in progress, ignoring negotiation-needed signal");
-            return;
-        }
-
         GST_DEBUG_OBJECT(m_pipeline.get(), "Negotiation needed!");
         peerConnectionBackend->markAsNeedingNegotiation(m_negotiationNeededEventId);
     });

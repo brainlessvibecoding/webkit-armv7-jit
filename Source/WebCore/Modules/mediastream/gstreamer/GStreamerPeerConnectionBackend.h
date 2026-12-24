@@ -112,9 +112,6 @@ private:
     void suspend() final;
     void resume() final;
 
-    void setReconfiguring(bool isReconfiguring) { m_isReconfiguring = isReconfiguring; }
-    bool isReconfiguring() const { return m_isReconfiguring; }
-
     void trackWasReplaced(const String& previousId, const String& newId);
 
     void tearDown();
@@ -122,8 +119,6 @@ private:
     Ref<GStreamerMediaEndpoint> m_endpoint;
     bool m_isLocalDescriptionSet { false };
     bool m_isRemoteDescriptionSet { false };
-
-    bool m_isReconfiguring { false };
 
     Function<void(String&&)> m_rtcStatsLogCallback;
 };
