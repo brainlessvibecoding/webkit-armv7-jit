@@ -5504,6 +5504,14 @@ void BBQJIT::emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Lo
     }
 
     Vector<ShuffleStatus, 2 * N, OverflowHandler> wordStatus(srcWords.size(), ShuffleStatus::ToMove);
+    // emitModOrDiv() passes a constant in the scratch registers, both of them for an i64. Nothing is moved into a scratch
+    // register, so the moves out of them, and the moves those wait for, are in no cycle. Do them first: the cycles need
+    // a free scratch register.
+    for (unsigned i = 0; i < srcWords.size(); ++i) {
+        Location src = locationOf(srcWords[i]);
+        if (wordStatus[i] == ShuffleStatus::ToMove && src.isGPR() && (src.asGPR() == wasmScratchGPR || src.asGPR() == wasmScratchGPR2))
+            emitShuffleMove(srcWords, dstWords, wordStatus, i);
+    }
     for (unsigned i = 0; i < srcWords.size(); ++i) {
         if (wordStatus[i] == ShuffleStatus::ToMove)
             emitShuffleMove(srcWords, dstWords, wordStatus, i);
