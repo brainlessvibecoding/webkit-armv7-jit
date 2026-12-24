@@ -497,6 +497,9 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
         Vector<Ref<MediaStreamTrack>> muteTrackList;
         if (transceiverStates)
             processTransceiversWithoutState(peerConnection, *transceiverStates, removeList, muteTrackList);
+        auto previousTransceivers = WTF::map(peerConnection.currentTransceivers(), [](auto& transceiver) -> Ref<RTCRtpTransceiver> {
+            return transceiver.get();
+        });
 
         peerConnection.updateTransceiversAfterSuccessfulRemoteDescription();
         peerConnection.updateSctpBackend(WTF::move(sctpBackend), maxMessageSize);
@@ -549,6 +552,12 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
                     DEBUG_LOG(LOGIDENTIFIER, "PeerConnection closed while removing tracks");
                     return;
                 }
+            }
+
+            // Those that a rollback removed are stopped, after the events of their tracks.
+            for (auto& transceiver : previousTransceivers) {
+                if (!peerConnection.currentTransceivers().containsIf([&](auto& current) { return current.ptr() == transceiver.ptr(); }))
+                    [[maybe_unused]] auto result = transceiver->stop();
             }
 
             DEBUG_LOG(LOGIDENTIFIER, "Adding ", addList.size(), " tracks");

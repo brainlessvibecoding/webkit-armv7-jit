@@ -36,6 +36,7 @@
 #include "VideoTrackPrivateMediaStream.h"
 #include <wtf/CheckedRef.h>
 #include <wtf/HashMap.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/glib/GMallocString.h>
 
@@ -375,6 +376,10 @@ public:
 
         if (!m_hasPushedInitialTags) {
             auto pad = adoptGRef(gst_element_get_static_pad(m_src.get(), "src"));
+            // The appsrc drops everything until it is started.
+            if (!gst_pad_is_active(pad.get()))
+                return;
+
             GRefPtr<GstStream> stream;
             {
                 Locker locker { m_streamLock };
@@ -400,8 +405,8 @@ public:
             m_needsDiscont = false;
         }
 
-        m_hasPushedInitialSample = true;
-        gst_app_src_push_sample(GST_APP_SRC(m_src.get()), sample.get());
+        if (gst_app_src_push_sample(GST_APP_SRC(m_src.get()), sample.get()) == GST_FLOW_OK)
+            m_hasPushedInitialSample = true;
 
         updateStats(sample.get());
     }
@@ -539,8 +544,15 @@ public:
         if (!m_track)
             return;
 
-        if (m_videoTrackState->hasVideoTrack.load() && !m_videoTrackState->firstVideoSampleSeen.load())
-            return;
+        // The sound starts with the picture, but the peer may have its camera off.
+        static constexpr auto maximumVideoDelay = 1_s;
+        if (m_videoTrackState->hasVideoTrack.load() && !m_videoTrackState->firstVideoSampleSeen.load()) {
+            auto now = MonotonicTime::now();
+            if (!m_firstAudioSampleTime)
+                m_firstAudioSampleTime = now;
+            if (now - *m_firstAudioSampleTime < maximumVideoDelay)
+                return;
+        }
 
         const auto& data = static_cast<const GStreamerAudioData&>(audioData);
         if (m_track->enabled()) {
@@ -870,6 +882,7 @@ private:
     RefPtr<MediaStreamTrackPrivate> m_track;
     RefPtr<RealtimeMediaSource> m_trackSource;
     GRefPtr<GstElement> m_src;
+    std::optional<MonotonicTime> m_firstAudioSampleTime;
     bool m_hasPushedInitialTags { false };
     bool m_hasPushedInitialSample { false };
     bool m_enoughData { false };
@@ -1285,50 +1298,46 @@ static void webkitMediaStreamSrcEnsureStreamCollectionPosted(WebKitMediaStreamSr
 }
 
 struct ProbeData {
-    GThreadSafeWeakPtr<GstElement> element;
+    unsigned groupId;
     RealtimeMediaSource::Type sourceType;
     GRefPtr<GstStream> stream;
-    GRefPtr<GstStreamCollection> collection;
+    Lock collectionLock;
+    GRefPtr<GstStreamCollection> collection WTF_GUARDED_BY_LOCK(collectionLock);
 };
 WEBKIT_DEFINE_ASYNC_DATA_STRUCT(ProbeData);
 
 static GstPadProbeReturn webkitMediaStreamSrcPadProbeCb(GstPad* pad, GstPadProbeInfo* info, ProbeData* data)
 {
-    // The first audio sample of a track pushes a tag event in the streaming thread, which must not take a reference of
-    // the element. See audioSamplesAvailable().
+    // The first audio sample of a track pushes events in the streaming thread, which must not take a reference of the
+    // element. See audioSamplesAvailable().
     auto event = GST_PAD_PROBE_INFO_EVENT(info);
-    if (GST_EVENT_TYPE(event) != GST_EVENT_STREAM_START && GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
-        return GST_PAD_PROBE_OK;
-
-    auto element = data->element.get();
-    if (!element)
-        return GST_PAD_PROBE_REMOVE;
-
-    [[maybe_unused]] WebKitMediaStreamSrc* self = WEBKIT_MEDIA_STREAM_SRC_CAST(element.get());
-
-    GST_DEBUG_OBJECT(self, "Event %" GST_PTR_FORMAT, event);
+    GST_DEBUG_OBJECT(pad, "Event %" GST_PTR_FORMAT, event);
     switch (GST_EVENT_TYPE(event)) {
     case GST_EVENT_STREAM_START: {
         if (!data->stream) [[unlikely]]
             return GST_PAD_PROBE_OK;
 
-        GST_DEBUG_OBJECT(self, "Replacing stream-start event");
+        GST_DEBUG_OBJECT(pad, "Replacing stream-start event");
         auto sequenceNumber = gst_event_get_seqnum(event);
 
         auto streamStartEvent = adoptGRef(gst_event_new_stream_start(gst_stream_get_stream_id(data->stream.get())));
-        gst_event_set_group_id(streamStartEvent.get(), self->priv->groupId);
+        gst_event_set_group_id(streamStartEvent.get(), data->groupId);
         gst_event_set_stream(streamStartEvent.get(), data->stream.get());
         gst_event_set_seqnum(streamStartEvent.get(), sequenceNumber);
         gst_pad_probe_info_set_event(info, streamStartEvent.leakRef());
         return GST_PAD_PROBE_OK;
     }
     case GST_EVENT_CAPS: {
-        if (data->collection) {
-            auto collection = WTF::move(data->collection);
-            GST_DEBUG_OBJECT(self, "Pushing stream-collection event");
+        GRefPtr<GstStreamCollection> collection;
+        {
+            Locker locker { data->collectionLock };
+            collection = WTF::move(data->collection);
+        }
+        if (collection) {
+            GST_DEBUG_OBJECT(pad, "Pushing stream-collection event");
             gst_pad_push_event(pad, gst_event_new_stream_collection(collection.get()));
             if (data->sourceType == RealtimeMediaSource::Type::Video) {
-                GST_DEBUG_OBJECT(self, "Requesting a key-frame");
+                GST_DEBUG_OBJECT(pad, "Requesting a key-frame");
                 gst_pad_send_event(pad, gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 1));
             }
         }
@@ -1374,9 +1383,12 @@ void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc* self, MediaStreamTrackPr
 
     auto pad = adoptGRef(gst_element_get_static_pad(element, "src"));
     auto data = createProbeData();
-    data->element.reset(GST_ELEMENT_CAST(self));
+    data->groupId = self->priv->groupId;
     data->sourceType = track->source().type();
-    data->collection = webkitMediaStreamSrcCreateStreamCollection(self);
+    {
+        Locker locker { data->collectionLock };
+        data->collection = webkitMediaStreamSrcCreateStreamCollection(self);
+    }
     data->stream = stream;
 
     auto stickyStreamStartEvent = adoptGRef(gst_event_new_stream_start(gst_stream_get_stream_id(stream.get())));

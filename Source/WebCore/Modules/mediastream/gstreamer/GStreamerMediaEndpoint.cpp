@@ -1436,6 +1436,17 @@ void GStreamerMediaEndpoint::removeTrack(GStreamerRtpSenderBackend& sender)
         onNegotiationNeeded();
 }
 
+bool GStreamerMediaEndpoint::keepTransceiverAfterRollback(GStreamerRtpSenderBackend& sender)
+{
+    auto transceiver = transceiverBackendFromSender(sender);
+    if (!transceiver)
+        return false;
+
+    // webrtcbin looks at this and removes the transceiver with its lock held, which the search takes as well.
+    transceiver->keepAfterRollback();
+    return !!transceiverBackendFromSender(sender);
+}
+
 bool GStreamerMediaEndpoint::discardUnlinkedSource(GStreamerRtpSenderBackend& sender)
 {
     RefPtr<RealtimeOutgoingMediaSourceGStreamer> source = sender.audioSource();

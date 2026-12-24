@@ -92,6 +92,7 @@ public:
     ExceptionOr<RefPtr<GStreamerRtpSenderBackend>> addTrack(MediaStreamTrack&, const FixedVector<String>&);
     void removeTrack(GStreamerRtpSenderBackend&);
     bool discardUnlinkedSource(GStreamerRtpSenderBackend&);
+    bool keepTransceiverAfterRollback(GStreamerRtpSenderBackend&);
 
     bool hasSinkPad(GStreamerRtpSenderBackend&) const;
     GRefPtr<GstPad> sinkPadForSender(GStreamerRtpSenderBackend&) const;

@@ -318,6 +318,10 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
                 GST_DEBUG_OBJECT(m_endpoint->pipeline(), "Sender %p has a webrtcbin pad already, not reusing", currentSender.get());
                 continue;
             }
+            if (!m_endpoint->keepTransceiverAfterRollback(backendFromRTPSender(*currentSender))) {
+                GST_DEBUG_OBJECT(m_endpoint->pipeline(), "Sender %p is being removed by a rollback, not reusing", currentSender.get());
+                continue;
+            }
             sender = currentSender;
             break;
         }
@@ -345,9 +349,6 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
         if (!transceiver)
             return Exception { ExceptionCode::TypeError, "Unable to add track"_s };
 
-        auto& transceiverBackend = *static_cast<GStreamerRtpTransceiverBackend*>(transceiver->backend());
-        transceiverBackend.keepAfterRollback();
-
         // 5. If transceiver.[[Direction]] is "recvonly", set transceiver.[[Direction]] to "sendrecv".
         // 6. If transceiver.[[Direction]] is "inactive", set transceiver.[[Direction]] to "sendonly".
         auto direction = transceiver->direction();
@@ -356,7 +357,7 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
         else if (direction == RTCRtpTransceiverDirection::Inactive)
             transceiver->setDirection(RTCRtpTransceiverDirection::Sendonly);
 
-        m_endpoint->recycleTransceiverForSenderTrack(backendFromRTPSender(*sender), transceiverBackend, track, mediaStreamIds);
+        m_endpoint->recycleTransceiverForSenderTrack(backendFromRTPSender(*sender), *static_cast<GStreamerRtpTransceiverBackend*>(transceiver->backend()), track, mediaStreamIds);
 
         // 11. Update the negotiation-needed flag for connection.
         m_endpoint->onNegotiationNeeded();
@@ -445,20 +446,14 @@ Ref<RTCRtpTransceiver> GStreamerPeerConnectionBackend::newRemoteTransceiver(std:
 
 void GStreamerPeerConnectionBackend::removeTransceiversNotIn(const Vector<GRefPtr<GstWebRTCRTPTransceiver>>& rtcTransceivers)
 {
-    Ref peerConnection = m_peerConnection.get();
-    Vector<Ref<RTCRtpTransceiver>> removedTransceivers;
-    for (auto& transceiver : peerConnection->currentTransceivers()) {
+    protectedPeerConnection()->removeInternalTransceivers([&](auto& transceiver) {
         auto* rtcTransceiver = backendFromRTPTransceiver(transceiver).rtcTransceiver();
-        if (rtcTransceiver && !rtcTransceivers.contains(rtcTransceiver))
-            removedTransceivers.append(transceiver);
-    }
+        if (!rtcTransceiver || rtcTransceivers.contains(rtcTransceiver))
+            return false;
 
-    // Stopping one looks for it in the connection, to discard a source that replaceTrack() made for it.
-    for (auto& transceiver : removedTransceivers)
-        [[maybe_unused]] auto result = transceiver->stop();
-
-    peerConnection->removeInternalTransceivers([&](auto& transceiver) {
-        return removedTransceivers.containsIf([&](auto& removed) { return removed.ptr() == &transceiver; });
+        // The source of a replaceTrack() would be linked to a transceiver of the next offer.
+        m_endpoint->discardUnlinkedSource(backendFromRTPSender(transceiver.sender()));
+        return true;
     });
 }
 
