@@ -144,6 +144,8 @@ private:
     void trackSettingsChanged(MediaStreamTrackPrivate&) override { initializeSourceFromTrackPrivate(); }
     void trackEnded(MediaStreamTrackPrivate&) override { }
 
+    void connectTransceiverSignal(ASCIILiteral name, GCallback);
+    void disconnectTransceiverSignals();
     void dropDataWhenNotSending();
     void checkMid();
 
@@ -160,6 +162,7 @@ private:
 
     RefPtr<GStreamerRTPPacketizer> getPacketizerForRid(const String&);
 
+    Vector<gulong, 2> m_transceiverSignalHandlers;
     unsigned long m_directionPadProbeId { 0 };
     String m_pendingTrackId { emptyString() };
 };

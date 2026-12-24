@@ -42,6 +42,11 @@ GST_DEBUG_CATEGORY(webkit_webrtc_outgoing_media_debug);
 
 namespace WebCore {
 
+struct OutgoingSourceSignalData {
+    ThreadSafeWeakPtr<RealtimeOutgoingMediaSourceGStreamer> source;
+};
+WEBKIT_DEFINE_ASYNC_DATA_STRUCT(OutgoingSourceSignalData)
+
 RealtimeOutgoingMediaSourceGStreamer::RealtimeOutgoingMediaSourceGStreamer(Type type, const RefPtr<UniqueSSRCGenerator>& ssrcGenerator, const String& mediaStreamId, MediaStreamTrack& track)
     : m_type(type)
     , m_mediaStreamId(mediaStreamId)
@@ -70,8 +75,7 @@ RealtimeOutgoingMediaSourceGStreamer::RealtimeOutgoingMediaSourceGStreamer(Type 
 RealtimeOutgoingMediaSourceGStreamer::~RealtimeOutgoingMediaSourceGStreamer()
 {
     stopUpdatingStats();
-    if (m_transceiver)
-        g_signal_handlers_disconnect_by_data(m_transceiver.get(), this);
+    disconnectTransceiverSignals();
 
     if (m_track)
         m_track->removeObserver(*this);
@@ -173,8 +177,7 @@ void RealtimeOutgoingMediaSourceGStreamer::removeFromPipeline()
     stopUpdatingStats();
     if (m_track)
         m_track->removeObserver(*this);
-    if (m_transceiver)
-        g_signal_handlers_disconnect_by_data(m_transceiver.get(), this);
+    disconnectTransceiverSignals();
 
     // The encoders go as well. The pad of webrtcbin stays, the sender might get another source.
     if (m_webrtcSinkPad) {
@@ -306,22 +309,45 @@ void RealtimeOutgoingMediaSourceGStreamer::setSinkPad(GRefPtr<GstPad>&& pad)
     GST_DEBUG_OBJECT(m_bin.get(), "Associating with webrtcbin pad %" GST_PTR_FORMAT, pad.get());
     m_webrtcSinkPad = WTF::move(pad);
 
-    if (m_transceiver)
-        g_signal_handlers_disconnect_by_data(m_transceiver.get(), this);
+    disconnectTransceiverSignals();
 
     g_object_get(m_webrtcSinkPad.get(), "transceiver", &m_transceiver.outPtr(), nullptr);
 
-    g_signal_connect_swapped(m_transceiver.get(), "notify::codec-preferences", G_CALLBACK(+[](RealtimeOutgoingMediaSourceGStreamer* source) {
-        source->codecPreferencesChanged();
-    }), this);
+    connectTransceiverSignal("notify::codec-preferences"_s, G_CALLBACK(+[](GstWebRTCRTPTransceiver*, GParamSpec*, OutgoingSourceSignalData* data) {
+        if (RefPtr source = data->source.get())
+            source->codecPreferencesChanged();
+    }));
     g_object_get(m_transceiver.get(), "sender", &m_sender.outPtr(), nullptr);
 
     dropDataWhenNotSending();
 
     checkMid();
-    g_signal_connect_swapped(m_transceiver.get(), "notify::mid", G_CALLBACK(+[](RealtimeOutgoingMediaSourceGStreamer* source) {
-        source->checkMid();
-    }), this);
+    connectTransceiverSignal("notify::mid"_s, G_CALLBACK(+[](GstWebRTCRTPTransceiver*, GParamSpec*, OutgoingSourceSignalData* data) {
+        // The packetizers belong to the main thread, setCodecPreferences() replaces them there.
+        callOnMainThread([weakSource = data->source] {
+            if (RefPtr source = weakSource.get(); source && source->m_transceiver)
+                source->checkMid();
+        });
+    }));
+}
+
+void RealtimeOutgoingMediaSourceGStreamer::connectTransceiverSignal(ASCIILiteral name, GCallback callback)
+{
+    if (!m_transceiver)
+        return;
+
+    // webrtcbin notifies from its own thread. Disconnecting doesn't wait for a handler that is running.
+    auto data = createOutgoingSourceSignalData();
+    data->source = *this;
+    m_transceiverSignalHandlers.append(g_signal_connect_data(m_transceiver.get(), name.characters(), callback, data, [](gpointer data, GClosure*) {
+        destroyOutgoingSourceSignalData(static_cast<OutgoingSourceSignalData*>(data));
+    }, static_cast<GConnectFlags>(0)));
+}
+
+void RealtimeOutgoingMediaSourceGStreamer::disconnectTransceiverSignals()
+{
+    for (auto handler : std::exchange(m_transceiverSignalHandlers, { }))
+        g_signal_handler_disconnect(m_transceiver.get(), handler);
 }
 
 void RealtimeOutgoingMediaSourceGStreamer::dropDataWhenNotSending()
@@ -820,10 +846,13 @@ void RealtimeOutgoingMediaSourceGStreamer::stopUpdatingStats()
 void RealtimeOutgoingMediaSourceGStreamer::teardown()
 {
     GST_DEBUG_OBJECT(m_bin.get(), "Tearing down");
-    if (m_transceiver)
-        g_signal_handlers_disconnect_by_data(m_transceiver.get(), this);
+    disconnectTransceiverSignals();
 
-    stopOutgoingSource([&] {
+    stopOutgoingSource([weakThis = ThreadSafeWeakPtr { *this }, this] {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return;
+
         stopUpdatingStats();
 
         if (GST_IS_PAD(m_webrtcSinkPad.get())) {
