@@ -1,0 +1,48 @@
+From e8e3aca77f65cfc3f1d953062086fa7093eac375 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 18:14:41 +0100
+Subject: [PATCH 16/20] turn-client-rustls: read the records before a damaged
+ one
+
+Assisted-by: Claude Opus 5.6
+---
+ turn-client-rustls/src/lib.rs | 23 +++++++++--------------
+ 1 file changed, 9 insertions(+), 14 deletions(-)
+
+diff --git a/turn-client-rustls/src/lib.rs b/turn-client-rustls/src/lib.rs
+index f381b54..c3226d0 100644
+--- a/turn-client-rustls/src/lib.rs
++++ b/turn-client-rustls/src/lib.rs
+@@ -485,20 +485,15 @@ impl TurnClientApi for TurnClientRustls {
+                     break;
+                 }
+             };
+-            let io_state = match socket.tls.process_new_packets() {
+-                Ok(io_state) => io_state,
+-                Err(e) => {
+-                    warn!("Error processing TLS: {e:?}");
+-                    failed = true;
+-                    break;
+-                }
+-            };
+-            let start = plaintext.len();
+-            plaintext.resize(start + io_state.plaintext_bytes_to_read(), 0);
+-            if let Err(e) = socket.tls.reader().read_exact(&mut plaintext[start..]) {
+-                warn!("Error receiving data: {e:?}");
+-                plaintext.truncate(start);
+-                failed = true;
++            let processed = socket.tls.process_new_packets();
++            // The records before one that is not valid are.
++            let mut buf = [0; 4096];
++            while let Ok(len @ 1..) = socket.tls.reader().read(&mut buf) {
++                plaintext.extend_from_slice(&buf[..len]);
++            }
++            if let Err(e) = processed {
++                // poll() gets the same error, once this data has been handled
++                warn!("Error processing TLS: {e:?}");
+                 break;
+             }
+             // Nothing is read after the peer has closed the connection.
+-- 
+2.43.0
+

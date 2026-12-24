@@ -1,0 +1,67 @@
+From 5febbb85365e1e285fe53a3aa55c4720c9ee6efe Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 05:02:54 +0100
+Subject: [PATCH] rice-io: add ref and unref for RiceTcpSocket
+
+The callbacks for TCP connections and rice_sockets_remove_tcp() give the
+application a reference that it had no way to release.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 35 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index 322e04e..5ea3b8c 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -147,6 +147,27 @@ pub struct RiceTcpSocket {
+     socket: Async<TcpStream>,
+ }
+ 
++/// Increase the reference count of the `RiceTcpSocket`.
++///
++/// This function is multi-threading safe.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rice_tcp_socket_ref(tcp: *mut RiceTcpSocket) -> *mut RiceTcpSocket {
++    unsafe {
++        Arc::increment_strong_count(tcp);
++        tcp
++    }
++}
++
++/// Decrease the reference count of the `RiceTcpSocket`.
++///
++/// If this is the last reference, then the `RiceTcpSocket` is freed.
++///
++/// This function is multi-threading safe.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rice_tcp_socket_unref(tcp: *mut RiceTcpSocket) {
++    unsafe { Arc::decrement_strong_count(tcp) }
++}
++
+ /// Retrieve the local address of a connected TCP socket.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn rice_tcp_socket_local_addr(tcp: *mut RiceTcpSocket) -> *mut RiceAddress {
+@@ -1701,4 +1722,18 @@ mod tests {
+             rice_sockets_unref(sockets);
+         }
+     }
++    #[test]
++    fn tcp_socket_ref_unref() {
++        unsafe {
++            let (tcp, mut peer) = tcp_socket_pair();
++            peer.set_read_timeout(Some(Duration::from_millis(100)))
++                .unwrap();
++            let mut buf = [0; 1];
++            rice_tcp_socket_ref(tcp);
++            rice_tcp_socket_unref(tcp);
++            assert!(peer.read(&mut buf).is_err());
++            rice_tcp_socket_unref(tcp);
++            assert_eq!(peer.read(&mut buf).unwrap(), 0);
++        }
++    }
+ }
+-- 
+2.43.0
+

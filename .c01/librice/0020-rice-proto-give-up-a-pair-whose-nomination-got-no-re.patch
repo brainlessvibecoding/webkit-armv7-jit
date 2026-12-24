@@ -1,0 +1,269 @@
+From bb31c58c9c367e912a09343e302f831343336b5f Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 18:42:46 +0100
+Subject: [PATCH 20/20] rice-proto: give up a pair whose nomination got no
+ response
+
+A nominating check that timed out was only marked as failed. Nothing
+nominated another pair, and a pair that became valid later was not chosen
+either, as the first check of the dead pair was still valid: the component
+stayed connecting for ever. Fail the earlier check too, then nominate
+another valid pair or fail the component.
+
+Also:
+- a role conflict changed the role of the set, not of its checklists;
+- a socket shared by two UDP TURN clients was reported for removal twice;
+- data after close() created an agent for a socket that is gone.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-proto/src/conncheck.rs | 172 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 170 insertions(+), 2 deletions(-)
+
+diff --git a/rice-proto/src/conncheck.rs b/rice-proto/src/conncheck.rs
+index 803b461..ca6e230 100644
+--- a/rice-proto/src/conncheck.rs
++++ b/rice-proto/src/conncheck.rs
+@@ -939,6 +939,25 @@ impl ConnCheckList {
+         self.handle_failed_pairs();
+     }
+ 
++    /// Fail a check that got no response, and what an earlier check found out about the same pair
++    /// if this one was to nominate it. Otherwise the pair would be nominated again and again.
++    fn check_timed_out(&mut self, idx: usize) {
++        let check = &mut self.pairs[idx];
++        check.set_state(CandidatePairState::Failed);
++        self.have_failed_pairs = true;
++        if !check.nominate() {
++            return;
++        }
++        let pair = check.pair.clone();
++        for check in self.pairs.iter_mut().filter(|check| {
++            !check.nominate()
++                && check.state() == CandidatePairState::Succeeded
++                && candidate_pair_is_same_connection(&check.pair, &pair)
++        }) {
++            check.set_state(CandidatePairState::Failed);
++        }
++    }
++
+     /// Fail the components that have lost their selected pair.
+     fn handle_failed_pairs(&mut self) {
+         let is_failed = |checks: &VecDeque<ConnCheck>, id: ConnCheckId| {
+@@ -2697,6 +2716,11 @@ impl ConnCheckListSet {
+             }
+         }
+ 
++        if self.closed {
++            // Only the TURN clients still expect something, and new agents would not be removed.
++            return HandleRecvReply::default();
++        }
++
+         self.incoming_data_or_stun(checklist_i, component_id, transmit, None)
+     }
+ 
+@@ -3264,6 +3288,7 @@ impl ConnCheckListSet {
+                         checklist.add_triggered(&conncheck);
+                         checklist.add_check(conncheck);
+                         self.checklists[checklist_i].remove_valid(&old_pair);
++                        self.set_controlling(new_role);
+                     }
+                     return;
+                 }
+@@ -3856,6 +3881,13 @@ impl ConnCheckListSet {
+                             )
+                         });
+                         checklist = &mut self.checklists[self.checklist_i];
++                        // another client on the same socket may have left it here before
++                        self.unused_sockets.retain(|socket| {
++                            socket.transport != transport
++                                || socket.local_addr != client.local_addr()
++                                || (transport == TransportType::Tcp
++                                    && socket.remote_addr != client.remote_addr())
++                        });
+                         if in_use {
+                             self.unused_sockets.push(CheckListSetSocket {
+                                 checklist_id,
+@@ -3948,13 +3980,13 @@ impl ConnCheckListSet {
+                             match agent.poll(now) {
+                                 StunAgentPollRet::TransactionTimedOut(_request) => {
+                                     checklist.check_cancel_retransmissions(conncheck_id);
+-                                    let check = &mut checklist.pairs[idx];
+-                                    check.set_state(CandidatePairState::Failed);
++                                    checklist.check_timed_out(idx);
+                                 }
+                                 StunAgentPollRet::TransactionCancelled(_request) => {
+                                     checklist.check_cancel_retransmissions(conncheck_id);
+                                     let check = &mut checklist.pairs[idx];
+                                     check.set_state(CandidatePairState::Failed);
++                                    checklist.have_failed_pairs = true;
+                                 }
+                                 StunAgentPollRet::WaitUntil(wait) => {
+                                     if wait < lowest_wait {
+@@ -4011,6 +4043,9 @@ impl ConnCheckListSet {
+                     }
+                 }
+             }
++            if core::mem::take(&mut checklist.have_failed_pairs) {
++                checklist.handle_failed_pairs();
++            }
+             checklist.check_for_failure();
+             trace!(
+                 "checklist id:{} state: {:?}",
+@@ -5810,6 +5845,9 @@ mod tests {
+         let check = state.local_list().check_by_id(check_id).unwrap();
+         assert_eq!(check.state(), CandidatePairState::Failed);
+ 
++        assert!(state.local.checklist_set.controlling());
++        assert!(state.local_list().controlling);
++
+         // should have resulted in the check being retriggered (always a new
+         // check in our implementation)
+         let triggered_check = state
+@@ -7614,6 +7652,120 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn nomination_timed_out() {
++        let _log = crate::tests::test_init_log();
++        // when the other pair succeeds: before or after the timeout, or there is none
++        for other in [Some(true), Some(false), None] {
++            let mut state = FineControl::builder().build();
++            let mut now = Instant::ZERO;
++            let pair = CandidatePair::new(
++                state.local.peer.candidate.clone(),
++                state.remote.candidate.clone(),
++            );
++            let CheckListSetPollRet::Event { .. } = state.local.checklist_set.poll(now) else {
++                unreachable!();
++            };
++            send_next_check_and_response(&state.local.peer, &state.remote)
++                .perform(&mut state.local.checklist_set, now);
++            assert!(state
++                .local_list()
++                .matching_check(&pair, Nominate::True)
++                .is_some());
++
++            let host = Candidate::builder(
++                1,
++                CandidateType::Host,
++                TransportType::Udp,
++                "9",
++                "127.0.0.1:4001".parse().unwrap(),
++            )
++            .priority(u32::MAX / 2)
++            .build();
++            let other_pair = CandidatePair::new(host.clone(), state.remote.candidate.clone());
++            if other.is_some() {
++                state.local_list().add_local_candidate(host);
++            }
++            state.local_list().end_of_local_candidates();
++            state.local_list().end_of_remote_candidates();
++            let succeed = |list: &mut ConnCheckList| {
++                let idx = list
++                    .matching_check_idx(&other_pair, Nominate::False)
++                    .unwrap();
++                list.pairs[idx].set_state(CandidatePairState::Succeeded);
++                let id = list.pairs[idx].conncheck_id;
++                list.valid.push(id);
++            };
++            if other == Some(true) {
++                succeed(state.local_list());
++            }
++
++            let mut failed = false;
++            let mut nominated = false;
++            for _ in 0..1000 {
++                if let CheckListSetPollRet::Event {
++                    checklist_id: _,
++                    event: ConnCheckEvent::ComponentState(1, ComponentConnectionState::Failed),
++                } = state.local.checklist_set.poll(now)
++                {
++                    failed = true;
++                    break;
++                }
++                while state.local.checklist_set.poll_transmit(now).is_some() {}
++                let list = state.local_list();
++                if other == Some(false)
++                    && list
++                        .pairs
++                        .iter()
++                        .any(|check| check.nominate() && check.state() == CandidatePairState::Failed)
++                    && !nominated
++                    && list.state() == CheckListState::Running
++                    && list
++                        .matching_check(&other_pair, Nominate::False)
++                        .is_some_and(|check| check.state() != CandidatePairState::Failed)
++                {
++                    succeed(list);
++                    list.try_nominate();
++                }
++                nominated |= list.matching_check(&other_pair, Nominate::True).is_some();
++                now += Duration::from_millis(100);
++            }
++            assert_eq!(nominated, other.is_some());
++            // nobody answers the second nomination either
++            assert!(failed);
++            assert_eq!(state.local_list().state(), CheckListState::Failed);
++        }
++    }
++
++    #[test]
++    fn data_after_close() {
++        let _log = crate::tests::test_init_log();
++        let mut state = FineControl::builder().build();
++        let now = Instant::ZERO;
++        state.local.checklist_set.close(now);
++        assert_closed(&mut state, now);
++        let checklist_id = state.local.checklist_id;
++        let reply = state.local.checklist_set.incoming_data(
++            checklist_id,
++            1,
++            Transmit::new(
++                [1u8; 20],
++                TransportType::Udp,
++                "127.0.0.1:4002".parse().unwrap(),
++                "127.0.0.1:4001".parse().unwrap(),
++            ),
++            now,
++        );
++        assert!(!reply.handled);
++        assert!(reply.data.is_none());
++        assert_closed(&mut state, now);
++        assert!(!state.local_list().uses_socket(
++            TransportType::Udp,
++            "127.0.0.1:4001".parse().unwrap(),
++            "127.0.0.1:4002".parse().unwrap(),
++        ));
++    }
++
+     #[test]
+     fn turn_tcp_closed_foundation() {
+         let _log = crate::tests::test_init_log();
+@@ -7750,6 +7902,22 @@ mod tests {
+             }
+             assert_eq!(state.local_list().turn_clients.len(), 1);
+             assert_eq!(state.local_list().state(), CheckListState::Failed);
++
++            // the socket is removed once, with its last user
++            state.local_list().turn_clients[0].client.protocol_error();
++            let mut removed = 0;
++            for i in 0..20 {
++                if i == 10 {
++                    state.local.checklist_set.close(now);
++                }
++                if matches!(
++                    state.local.checklist_set.poll(now),
++                    CheckListSetPollRet::RemoveSocket { .. }
++                ) {
++                    removed += 1;
++                }
++            }
++            assert_eq!(removed, 1);
+         }
+     }
+ 
+-- 
+2.43.0
+

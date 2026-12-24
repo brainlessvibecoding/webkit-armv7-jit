@@ -1,0 +1,131 @@
+From 123be6534e1dc8f10e73df6850b261363f277c2c Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 05:02:53 +0100
+Subject: [PATCH] rice-io: don't overwrite a received UDP packet with TCP
+ data
+
+rice_sockets_recv() went on to read the TCP sockets after it had received a UDP
+packet. If one was readable, its data replaced the packet in the same buffer.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 77 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index fcb1c10..024bd64 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -1085,6 +1085,7 @@ pub unsafe extern "C" fn rice_sockets_recv(
+         *ret = RiceIoRecv::WouldBlock;
+         let mut inner = sockets.inner.lock().unwrap();
+         let data = core::slice::from_raw_parts_mut(data, len);
++        let mut received = false;
+         for (&local_addr, udp) in inner.udp_sockets.iter_mut() {
+             match udp.inner.socket.get_ref().recv_from(data) {
+                 Ok((len, from)) => {
+@@ -1095,6 +1096,7 @@ pub unsafe extern "C" fn rice_sockets_recv(
+                         to: mut_override(RiceAddress::new(local_addr).into_c_full()),
+                         len,
+                     });
++                    received = true;
+                     break;
+                 }
+                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+@@ -1108,6 +1110,9 @@ pub unsafe extern "C" fn rice_sockets_recv(
+ 
+         for (&(local_addr, remote_addr), tcp) in inner.tcp_sockets.iter_mut() {
+             use std::io::Read;
++            if received {
++                break;
++            }
+             match tcp.inner.socket.get_ref().read(data) {
+                 Ok(len) => {
+                     tcp.readable.semaphore_guard.lock().unwrap().take();
+@@ -1155,6 +1160,8 @@ fn const_override<T>(val: *mut T) -> *const T {
+ mod tests {
+     use super::*;
+     use rice_ctypes::*;
++    use std::io::{Read, Write};
++    use std::time::Duration;
+     use tracing::debug;
+ 
+     #[test]
+@@ -1450,4 +1457,74 @@ mod tests {
+             rice_sockets_unref(sockets.ptr as *mut RiceSockets);
+         }
+     }
++    fn tcp_socket_pair() -> (*mut RiceTcpSocket, TcpStream) {
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
++        let (socket, _) = listener.accept().unwrap();
++        let socket = Async::new(socket).unwrap();
++        let tcp = mut_override(Arc::into_raw(Arc::new(RiceTcpSocket { socket })));
++        (tcp, peer)
++    }
++
++    // close() of the socket sends a reset
++    fn reset(stream: TcpStream) {
++        let linger = libc::linger {
++            l_onoff: 1,
++            l_linger: 0,
++        };
++        let ret = unsafe {
++            libc::setsockopt(
++                stream.as_raw_fd(),
++                libc::SOL_SOCKET,
++                libc::SO_LINGER,
++                &linger as *const _ as *const libc::c_void,
++                std::mem::size_of_val(&linger) as libc::socklen_t,
++            )
++        };
++        assert_eq!(ret, 0);
++    }
++
++    // rice_sockets_recv() without waiting for a notification
++    fn recv_within(sockets: *mut RiceSockets, buf: &mut [u8], timeout: Duration) -> RiceIoRecv {
++        let start = std::time::Instant::now();
++        loop {
++            let mut io_recv = RiceIoRecv::WouldBlock;
++            unsafe { rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut io_recv) };
++            if !matches!(io_recv, RiceIoRecv::WouldBlock) || start.elapsed() > timeout {
++                return io_recv;
++            }
++            thread::sleep(Duration::from_millis(1));
++        }
++    }
++
++    #[test]
++    fn recv_udp_and_tcp_readable() {
++        unsafe {
++            let sockets = rice_sockets_new();
++            let addr = RiceAddress::new("127.0.0.1:0".parse().unwrap());
++            let udp = rice_udp_socket_new(&addr);
++            let udp_addr = (*udp).socket.get_ref().local_addr().unwrap();
++            assert!(rice_sockets_add_udp(sockets, udp));
++            let (tcp, mut peer) = tcp_socket_pair();
++            assert!(rice_sockets_add_tcp(sockets, tcp));
++
++            let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
++            sender.send_to(b"udp", udp_addr).unwrap();
++            peer.write_all(b"tcp").unwrap();
++            thread::sleep(Duration::from_millis(100));
++
++            let mut received = vec![];
++            for _ in 0..2 {
++                let mut buf = [0; 100];
++                let mut io_recv = recv_within(sockets, &mut buf, Duration::from_secs(1));
++                let RiceIoRecv::Data(data) = &io_recv else {
++                    unreachable!();
++                };
++                received.push(buf[..data.len].to_vec());
++                rice_recv_clear(&mut io_recv);
++            }
++            assert_eq!(received, [b"udp", b"tcp"]);
++            rice_sockets_unref(sockets);
++        }
++    }
+ }
+-- 
+2.43.0
+

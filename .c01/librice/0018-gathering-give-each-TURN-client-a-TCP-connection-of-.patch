@@ -1,0 +1,372 @@
+From da95dffb14b57ccac014489e366ab2a2c4e33f7a Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 18:16:06 +0100
+Subject: [PATCH 18/20] gathering: give each TURN client a TCP connection of
+ its own
+
+Requests to one server address shared one connection, also when several of
+them were TURN clients, for which a server has one allocation per
+connection, or used TLS: the server got TLS records behind other messages.
+
+Forget the buffer of a connection that was closed, and give up on a TURN
+server after 40 s: one that accepts the connection and does not answer the
+TLS handshake, or that stops after its first answer, kept the gathering
+from ever ending.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-proto/src/gathering.rs | 153 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 146 insertions(+), 7 deletions(-)
+
+diff --git a/rice-proto/src/gathering.rs b/rice-proto/src/gathering.rs
+index e88d47d..e7843af 100644
+--- a/rice-proto/src/gathering.rs
++++ b/rice-proto/src/gathering.rs
+@@ -87,6 +87,8 @@ struct Request {
+     other_preference: u32,
+     component_id: usize,
+     completed: bool,
++    /// When to give up on a TURN server that answers nothing, or not enough.
++    deadline: Option<Instant>,
+ }
+ 
+ #[derive(Debug)]
+@@ -108,6 +110,12 @@ struct PendingRequest {
+ }
+ 
+ impl PendingRequest {
++    /// A TURN client needs a TCP connection of its own: the server has one allocation for each, and
++    /// TLS records cannot be mixed with other messages.
++    fn is_turn(&self) -> bool {
++        matches!(self.method, Method::Turn(_))
++    }
++
+     fn as_tcp_request(&self, local_addr: SocketAddr, rto: Option<&RequestRto>) -> Request {
+         assert_eq!(self.transport_type, TransportType::Tcp);
+         match &self.method {
+@@ -131,6 +139,7 @@ impl PendingRequest {
+                     other_preference: self.other_preference,
+                     component_id: self.component_id,
+                     completed: false,
++                    deadline: None,
+                 }
+             }
+             Method::Turn(config) => {
+@@ -188,16 +197,22 @@ impl PendingRequest {
+                     other_preference: self.other_preference,
+                     component_id: self.component_id,
+                     completed: false,
++                    deadline: None,
+                 }
+             }
+         }
+     }
+ }
+ 
++/// The time that a STUN request takes to fail with the default timeouts, rounded up. The TURN clients
++/// can wait for a TLS handshake or for the answer to their second request without an end.
++const TURN_TIMEOUT: Duration = Duration::from_secs(40);
++
+ #[derive(Debug)]
+ struct PendingTcp {
+     from: SocketAddr,
+     to: SocketAddr,
++    is_turn: bool,
+ }
+ 
+ /// Gatherer that uses STUN to gather a list of local candidates
+@@ -221,6 +236,7 @@ struct GatherTcpBuffer {
+     requested_local_addr: SocketAddr,
+     local_addr: SocketAddr,
+     remote_addr: SocketAddr,
++    is_turn: bool,
+     tcp_buffer: Vec<u8>,
+ }
+ 
+@@ -511,8 +527,11 @@ impl StunGatherer {
+                 TransportType::Tcp => {
+                     if pending_request.agent_request_time.is_none() {
+                         let active_addr = SocketAddr::new(pending_request.local_addr.ip(), 9);
++                        let is_turn = pending_request.is_turn();
+                         if let Some(idx) = self.tcp_buffers.iter().position(|buf| {
+-                            buf.requested_local_addr == active_addr
++                            !is_turn
++                                && !buf.is_turn
++                                && buf.requested_local_addr == active_addr
+                                 && buf.remote_addr == pending_request.server_addr
+                         }) {
+                             pending_request.completed = true;
+@@ -525,7 +544,9 @@ impl StunGatherer {
+                         pending_request.local_addr = active_addr;
+                         pending_request.agent_request_time = Some(now);
+                         if self.pending_tcp.iter().all(|pending_tcp| {
+-                            pending_tcp.from != active_addr
++                            is_turn
++                                || pending_tcp.is_turn
++                                || pending_tcp.from != active_addr
+                                 || pending_tcp.to != pending_request.server_addr
+                         }) {
+                             trace!(
+@@ -536,6 +557,7 @@ impl StunGatherer {
+                             self.pending_tcp.push_back(PendingTcp {
+                                 from: active_addr,
+                                 to: pending_request.server_addr,
++                                is_turn,
+                             });
+                             return GatherPoll::AllocateSocket {
+                                 component_id: self.component_id,
+@@ -558,6 +580,7 @@ impl StunGatherer {
+                 other_preference: pending_request.other_preference,
+                 component_id: pending_request.component_id,
+                 completed: false,
++                deadline: None,
+                 agent,
+             });
+         }
+@@ -600,6 +623,7 @@ impl StunGatherer {
+                     }
+                 },
+                 StunOrTurnClient::Turn(client) => {
++                    let deadline = *request.deadline.get_or_insert(now + TURN_TIMEOUT);
+                     while let Some(event) = client.poll_event() {
+                         match event {
+                             TurnEvent::AllocationCreateFailed(family) => {
+@@ -667,6 +691,11 @@ impl StunGatherer {
+                             _ => (),
+                         }
+                     }
++                    if !request.completed && now >= deadline {
++                        info!("no allocation from server {} in time", request.server);
++                        request.completed = true;
++                        continue;
++                    }
+                     match client.poll(now) {
+                         // The server can close the control connection before there is an allocation.
+                         TurnPollRet::Closed | TurnPollRet::TcpClose { .. } => {
+@@ -692,6 +721,9 @@ impl StunGatherer {
+                         // the others are for the next call
+                         break;
+                     }
++                    if !request.completed {
++                        lowest_wait = Some(lowest_wait.map_or(deadline, |time| time.min(deadline)));
++                    }
+                 }
+             }
+         }
+@@ -864,6 +896,8 @@ impl StunGatherer {
+                 request.completed = true;
+             }
+         }
++        self.tcp_buffers
++            .retain(|tcp| tcp.local_addr != local_addr || tcp.remote_addr != remote_addr);
+     }
+ 
+     /// Provide the gatherer with data received from a socket.  If [`HandleStunReply::StunResponse`] is
+@@ -1064,7 +1098,10 @@ impl StunGatherer {
+         else {
+             return;
+         };
+-        self.pending_tcp.swap_remove_back(pending_tcp_idx);
++        // With several connections to one address it does not matter which of them comes first.
++        let Some(pending_tcp) = self.pending_tcp.remove(pending_tcp_idx) else {
++            return;
++        };
+         let mut tcp_buffer_added = false;
+         let rto = self.rto.clone();
+         for request in self.pending_requests.iter_mut() {
+@@ -1073,6 +1110,7 @@ impl StunGatherer {
+                 && transport == request.transport_type
+                 && request.local_addr == local_addr
+                 && request.server_addr == remote_addr
++                && request.is_turn() == pending_tcp.is_turn
+             {
+                 info!("adding TCP socket with local addr {socket:?}",);
+                 request.completed = true;
+@@ -1085,10 +1123,14 @@ impl StunGatherer {
+                             requested_local_addr: local_addr,
+                             local_addr: *socket_addr,
+                             remote_addr,
++                            is_turn: pending_tcp.is_turn,
+                             tcp_buffer: Vec::new(),
+                         });
+                     }
+                 }
++                if pending_tcp.is_turn {
++                    break;
++                }
+             }
+         }
+     }
+@@ -1497,6 +1539,7 @@ mod tests {
+     fn turn_tcp_allocate_udp() {
+         let _log = crate::tests::test_init_log();
+         let local_addr = "192.168.1.1:1000".parse().unwrap();
++        let turn_local_addr = "192.168.1.1:1001".parse().unwrap();
+         let turn_listen_addr = "192.168.1.2:2000".parse().unwrap();
+         let turn_alloc_addr = "192.168.40.4:4000".parse().unwrap();
+         let public_ip = "192.168.1.3:3000".parse().unwrap();
+@@ -1521,7 +1564,9 @@ mod tests {
+             )],
+         );
+         let now = Instant::ZERO;
++        // STUN and TURN each have a connection
+         handle_allocate_socket(&mut gather, local_addr, now);
++        handle_allocate_socket(&mut gather, turn_local_addr, now);
+         /* host candidate contents checked in `host_tcp()` */
+         assert!(matches!(gather.poll(now), GatherPoll::NewCandidate(_cand)));
+         assert!(matches!(gather.poll(now), GatherPoll::NewCandidate(_cand)));
+@@ -1568,7 +1613,7 @@ mod tests {
+ 
+         // unauthenticated TURN ALLOCATE
+         let turn_transmit = gather.poll_transmit(now).unwrap();
+-        assert_eq!(turn_transmit.from, local_addr);
++        assert_eq!(turn_transmit.from, turn_local_addr);
+         assert_eq!(turn_transmit.to, turn_listen_addr);
+         let reply = turn_server.recv(turn_transmit, now).unwrap().build();
+         assert!(gather.handle_data(&reply, now));
+@@ -1579,7 +1624,7 @@ mod tests {
+ 
+         // authenticated TURN ALLOCATE
+         let turn_transmit = gather.poll_transmit(now).unwrap();
+-        assert_eq!(turn_transmit.from, local_addr);
++        assert_eq!(turn_transmit.from, turn_local_addr);
+         assert_eq!(turn_transmit.to, turn_listen_addr);
+         assert!(turn_server.recv(turn_transmit, now).is_none());
+         let TurnServerPollRet::AllocateSocket {
+@@ -1628,6 +1673,7 @@ mod tests {
+     fn turn_tcp_allocate_tcp() {
+         let _log = crate::tests::test_init_log();
+         let local_addr = "192.168.1.1:1000".parse().unwrap();
++        let turn_local_addr = "192.168.1.1:1001".parse().unwrap();
+         let turn_listen_addr = "192.168.1.2:2000".parse().unwrap();
+         let turn_alloc_addr = "192.168.40.4:4000".parse().unwrap();
+         let public_ip = "192.168.1.3:3000".parse().unwrap();
+@@ -1651,7 +1697,9 @@ mod tests {
+             &[(local_addr, &config)],
+         );
+         let now = Instant::ZERO;
++        // STUN and TURN each have a connection
+         handle_allocate_socket(&mut gather, local_addr, now);
++        handle_allocate_socket(&mut gather, turn_local_addr, now);
+         /* host candidate contents checked in `host_tcp()` */
+         assert!(matches!(gather.poll(now), GatherPoll::NewCandidate(_cand)));
+         assert!(matches!(gather.poll(now), GatherPoll::NewCandidate(_cand)));
+@@ -1698,7 +1746,7 @@ mod tests {
+ 
+         // unauthenticated TURN ALLOCATE
+         let turn_transmit = gather.poll_transmit(now).unwrap();
+-        assert_eq!(turn_transmit.from, local_addr);
++        assert_eq!(turn_transmit.from, turn_local_addr);
+         assert_eq!(turn_transmit.to, turn_listen_addr);
+         let reply = turn_server.recv(turn_transmit, now).unwrap().build();
+         assert!(gather.handle_data(&reply, now));
+@@ -1709,7 +1757,7 @@ mod tests {
+ 
+         // authenticated TURN ALLOCATE
+         let turn_transmit = gather.poll_transmit(now).unwrap();
+-        assert_eq!(turn_transmit.from, local_addr);
++        assert_eq!(turn_transmit.from, turn_local_addr);
+         assert_eq!(turn_transmit.to, turn_listen_addr);
+         assert!(turn_server.recv(turn_transmit, now).is_none());
+         let TurnServerPollRet::AllocateSocket {
+@@ -1754,6 +1802,97 @@ mod tests {
+         assert!(matches!(gather.poll(now), GatherPoll::Finished));
+     }
+ 
++    #[cfg(feature = "rustls")]
++    #[test]
++    fn turn_tcp_with_and_without_tls() {
++        use crate::turn::RustlsTurnConfig;
++
++        let _log = crate::tests::test_init_log();
++        let local_addr = "192.168.1.1:1000".parse().unwrap();
++        let server = "192.168.1.2:443".parse().unwrap();
++        let plain = TurnConfig::new(
++            TransportType::Tcp,
++            server,
++            TurnCredentials::new("tuser", "tpass"),
++        );
++        let client_config = rustls::ClientConfig::builder()
++            .with_root_certificates(rustls::RootCertStore::empty())
++            .with_no_client_auth();
++        let mut tls = plain.clone();
++        tls.set_tls_config(
++            RustlsTurnConfig::new(
++                alloc::sync::Arc::new(client_config),
++                "turn.example.com".try_into().unwrap(),
++            )
++            .into(),
++        );
++        let servers = [&plain, &tls, &tls, &plain].map(|config| (local_addr, config));
++        let mut gather = StunGatherer::new(1, &[], &[], &servers);
++        let now = Instant::ZERO;
++
++        let mut from = SocketAddr::new(local_addr.ip(), 5000);
++        for _ in 0..4 {
++            handle_allocate_socket(&mut gather, from, now);
++            from.set_port(from.port() + 1);
++        }
++        assert!(matches!(gather.poll(now), GatherPoll::WaitUntil(_)));
++        let mut plain_from = vec![];
++        let mut tls_from = vec![];
++        while let Some(transmit) = gather.poll_transmit(now) {
++            assert_eq!(transmit.to, server);
++            if Message::from_bytes(&transmit.data).is_ok() {
++                plain_from.push(transmit.from);
++            } else {
++                tls_from.push(transmit.from);
++            }
++        }
++        assert_eq!(plain_from.len(), 2);
++        assert_eq!(tls_from.len(), 2);
++        let mut from = [plain_from, tls_from].concat();
++        from.sort();
++        from.dedup();
++        assert_eq!(from.len(), 4);
++
++        // no server answers
++        let mut now = now;
++        while let GatherPoll::WaitUntil(new_now) = gather.poll(now) {
++            while gather.poll_transmit(now).is_some() {}
++            now = new_now.max(now + Duration::from_millis(1));
++            assert!(now - Instant::ZERO <= TURN_TIMEOUT);
++        }
++        assert!(matches!(gather.poll(now), GatherPoll::Finished));
++    }
++
++    #[test]
++    fn turn_server_stops_answering() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "192.168.1.1:1000".parse().unwrap();
++        let server = "192.168.1.2:3478".parse().unwrap();
++        let credentials = TurnCredentials::new("tuser", "tpass");
++        let mut turn_server = turn_server_proto::server::TurnServer::new(
++            TransportType::Udp,
++            server,
++            "realm".to_string(),
++        );
++        turn_server.add_user(
++            credentials.username().to_string(),
++            credentials.password().to_string(),
++        );
++        let config = TurnConfig::new(TransportType::Udp, server, credentials);
++        let mut gather = StunGatherer::new(1, &[], &[], &[(local_addr, &config)]);
++        let mut now = Instant::ZERO;
++        assert!(matches!(gather.poll(now), GatherPoll::WaitUntil(_)));
++        let transmit = gather.poll_transmit(now).unwrap();
++        let reply = turn_server.recv(transmit, now).unwrap().build();
++        assert!(gather.handle_data(&reply, now));
++        while let GatherPoll::WaitUntil(new_now) = gather.poll(now) {
++            while gather.poll_transmit(now).is_some() {}
++            now = new_now.max(now + Duration::from_millis(1));
++            assert!(now - Instant::ZERO <= TURN_TIMEOUT);
++        }
++        assert!(matches!(gather.poll(now), GatherPoll::Finished));
++    }
++
+     #[test]
+     fn turn_udp_configure_retransmit() {
+         let _log = crate::tests::test_init_log();
+-- 
+2.43.0
+

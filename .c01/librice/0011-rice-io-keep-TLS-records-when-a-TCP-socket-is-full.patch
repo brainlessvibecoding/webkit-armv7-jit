@@ -1,0 +1,311 @@
+From 5c6a3e99e88d09fe4c2659e5b4eaa9da105fec5d Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 16:55:06 +0100
+Subject: [PATCH 11/20] rice-io: keep TLS records when a TCP socket is full
+
+A frame that comes while the socket is full is refused. On a connection to a
+TURN server over TLS it is a numbered record: the peer can't decrypt the next
+one and closes the connection. Keep up to 1 MiB of such records, and shut the
+connection down past that, so that it is reported as closed.
+
+What was kept, also the end of a frame without TLS, is now sent when the
+socket accepts data again and not only with the next frame.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 234 ++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 213 insertions(+), 21 deletions(-)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index 5ea3b8c..3e5ff14 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -15,7 +15,7 @@
+ use core::ffi::c_void;
+ 
+ use libc;
+-use std::collections::HashMap;
++use std::collections::{HashMap, VecDeque};
+ use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+ use std::os::fd::{AsFd, AsRawFd};
+ use std::sync::{Arc, Mutex, Once, OnceLock};
+@@ -438,43 +438,127 @@ struct UdpSocketTask {
+ struct TcpSocketTask {
+     inner: Arc<RiceTcpSocket>,
+     readable: PollReadableTask,
+-    // the end of a frame that the socket accepted only in part
+-    unsent: Vec<u8>,
++    sender: Arc<Mutex<TcpSender>>,
++    // dropping this stops waiting for a full socket
++    flush_task: Option<Task<()>>,
+ }
+ 
+ impl TcpSocketTask {
+     /// Send a complete frame, or nothing of it, so that the peer can always find the next frame.
+     fn send(&mut self, frame: &[u8]) -> std::io::Result<()> {
+-        if !self.unsent.is_empty() {
+-            let written = self.write(&self.unsent)?;
+-            self.unsent.drain(..written);
+-            if !self.unsent.is_empty() {
+-                return Err(std::io::ErrorKind::WouldBlock.into());
++        let mut sender = self.sender.lock().unwrap();
++        let ret = sender.send(frame);
++        if !sender.unsent.is_empty() && !sender.flushing {
++            sender.flushing = true;
++            let (runnable, task) = async_task::spawn(
++                {
++                    let sender = self.sender.clone();
++                    let socket = self.inner.clone();
++                    async move {
++                        loop {
++                            let writable = socket.socket.writable().await;
++                            let mut sender = sender.lock().unwrap();
++                            if writable.is_err()
++                                || sender.flush().is_err()
++                                || sender.unsent.is_empty()
++                            {
++                                sender.flushing = false;
++                                break;
++                            }
++                        }
++                    }
++                },
++                schedule,
++            );
++            self.flush_task = Some(task);
++            runnable.schedule();
++        }
++        ret
++    }
++}
++
++/// Bytes of TLS records kept for a socket that is full before the connection is given up.
++const MAX_UNSENT_TLS: usize = 1024 * 1024;
++
++#[derive(Debug)]
++struct TcpSender {
++    socket: Arc<RiceTcpSocket>,
++    // the end of a frame that the socket accepted only in part, with TLS also the frames after it
++    unsent: VecDeque<u8>,
++    // whether a task sends the rest when the socket accepts data again
++    flushing: bool,
++    // whether the connection carries TLS, known from its first frame on
++    tls: Option<bool>,
++}
++
++impl TcpSender {
++    /// TLS records are numbered and the peer ends the connection when one is missing, so with TLS
++    /// a frame is kept where it would be refused otherwise.
++    fn send(&mut self, frame: &[u8]) -> std::io::Result<()> {
++        use std::io::ErrorKind;
++
++        if frame.is_empty() {
++            return Ok(());
++        }
++        // The first frame of TLS is a handshake record. Without TLS it is a STUN message, with a
++        // short length before it unless it goes to a TURN server: neither starts with these bytes.
++        let tls = *self.tls.get_or_insert(frame.starts_with(&[0x16, 0x03]));
++
++        self.flush()?;
++        if self.unsent.is_empty() {
++            let written = self.write(frame)?;
++            if written == 0 && !tls {
++                return Err(ErrorKind::WouldBlock.into());
+             }
++            self.unsent.extend(&frame[written..]);
++            return Ok(());
+         }
+ 
+-        let written = self.write(frame)?;
+-        if written == 0 && !frame.is_empty() {
+-            return Err(std::io::ErrorKind::WouldBlock.into());
++        if !tls {
++            return Err(ErrorKind::WouldBlock.into());
++        }
++        if self.unsent.len() + frame.len() > MAX_UNSENT_TLS {
++            // The reader sees the end of the connection and reports it as closed.
++            self.unsent = VecDeque::new();
++            let _ = self
++                .socket
++                .socket
++                .get_ref()
++                .shutdown(std::net::Shutdown::Both);
++            return Err(ErrorKind::WouldBlock.into());
+         }
+-        self.unsent.extend_from_slice(&frame[written..]);
++        self.unsent.extend(frame);
+         Ok(())
+     }
+ 
+-    /// Write as much as the socket accepts.
++    /// Send what was kept, as much as the socket accepts.
++    fn flush(&mut self) -> std::io::Result<()> {
++        while !self.unsent.is_empty() {
++            match self.write(self.unsent.as_slices().0) {
++                Ok(0) => return Ok(()),
++                Ok(written) => drop(self.unsent.drain(..written)),
++                Err(e) => {
++                    // The connection is gone.
++                    self.unsent = VecDeque::new();
++                    return Err(e);
++                }
++            }
++        }
++        self.unsent = VecDeque::new();
++        Ok(())
++    }
++
++    /// Write once, 0 when the socket is full.
+     fn write(&self, data: &[u8]) -> std::io::Result<usize> {
+         use std::io::{ErrorKind, Write};
+-        let mut written = 0;
+-        while written < data.len() {
+-            match self.inner.socket.get_ref().write(&data[written..]) {
++        loop {
++            match self.socket.socket.get_ref().write(data) {
+                 Ok(0) => return Err(ErrorKind::WriteZero.into()),
+-                Ok(len) => written += len,
+                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+-                Err(e) => return Err(e),
++                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(0),
++                ret => return ret,
+             }
+         }
+-        Ok(written)
+     }
+ }
+ 
+@@ -916,13 +1000,19 @@ pub unsafe extern "C" fn rice_sockets_add_tcp(
+                     schedule,
+                 );
+                 vacant.insert(TcpSocketTask {
++                    sender: Arc::new(Mutex::new(TcpSender {
++                        socket: tcp.clone(),
++                        unsent: VecDeque::new(),
++                        flushing: false,
++                        tls: None,
++                    })),
++                    flush_task: None,
+                     inner: tcp,
+                     readable: PollReadableTask {
+                         poll_task: task,
+                         semaphore_guard: poll_guard,
+                         io_notify_data,
+                     },
+-                    unsent: Vec::new(),
+                 });
+                 runnable.run();
+                 true
+@@ -1664,6 +1754,108 @@ mod tests {
+             rice_sockets_unref(sockets);
+         }
+     }
++    fn send_tcp(
++        sockets: *mut RiceSockets,
++        from: &RiceAddress,
++        to: &RiceAddress,
++        frame: &[u8],
++    ) -> RiceError {
++        unsafe {
++            rice_sockets_send(
++                sockets,
++                RiceTransportType::Tcp,
++                from,
++                to,
++                frame.as_ptr(),
++                frame.len(),
++            )
++        }
++    }
++
++    // a handshake record, then application data
++    fn tls_frame(number: u32) -> Vec<u8> {
++        let content_type = if number == 0 { 0x16 } else { 0x17 };
++        let mut frame = vec![content_type, 0x03, 0x03, 0x04, 0xb0];
++        frame.extend_from_slice(&number.to_be_bytes());
++        frame.resize(1205, 0);
++        frame
++    }
++
++    #[test]
++    fn tcp_send_keeps_tls_records_when_full() {
++        unsafe {
++            let sockets = rice_sockets_new();
++            let (tcp, mut peer) = tcp_socket_pair();
++            let from = RiceAddress::new(peer.peer_addr().unwrap());
++            let to = RiceAddress::new(peer.local_addr().unwrap());
++            assert!(rice_sockets_add_tcp(sockets, tcp));
++            rice_sockets_set_buffer_sizes(sockets, 65536, 65536);
++
++            let unsent = || {
++                let inner = (*sockets).inner.lock().unwrap();
++                let tcp = inner.tcp_sockets.values().next().unwrap();
++                tcp.sender.lock().unwrap().unsent.len()
++            };
++            let mut n_sent = 0;
++            while unsent() < 100_000 {
++                assert_eq!(
++                    send_tcp(sockets, &from, &to, &tls_frame(n_sent)),
++                    RiceError::Success
++                );
++                n_sent += 1;
++            }
++
++            // the peer reads again, and the rest comes without another send
++            peer.set_read_timeout(Some(Duration::from_secs(20)))
++                .unwrap();
++            let mut stream = vec![0; n_sent as usize * 1205];
++            peer.read_exact(&mut stream).unwrap();
++            assert_eq!(unsent(), 0);
++
++            for (i, frame) in stream.chunks(1205).enumerate() {
++                assert_eq!(frame, tls_frame(i as u32));
++            }
++            rice_sockets_unref(sockets);
++        }
++    }
++
++    #[test]
++    fn tcp_send_closes_tls_when_too_much_is_unsent() {
++        unsafe {
++            let sockets = rice_sockets_new();
++            let (tcp, mut peer) = tcp_socket_pair();
++            let from = RiceAddress::new(peer.peer_addr().unwrap());
++            let to = RiceAddress::new(peer.local_addr().unwrap());
++            assert!(rice_sockets_add_tcp(sockets, tcp));
++            rice_sockets_set_buffer_sizes(sockets, 65536, 65536);
++
++            let mut n_sent = 0;
++            while send_tcp(sockets, &from, &to, &tls_frame(n_sent)) == RiceError::Success {
++                n_sent += 1;
++                assert!(n_sent < 100_000);
++            }
++            assert!(n_sent as usize * 1205 > MAX_UNSENT_TLS - 1205);
++            assert_eq!(
++                send_tcp(sockets, &from, &to, &tls_frame(n_sent)),
++                RiceError::Failed
++            );
++
++            let mut buf = [0; 100];
++            assert!(matches!(
++                recv_within(sockets, &mut buf, Duration::from_secs(20)),
++                RiceIoRecv::Closed(_)
++            ));
++
++            // what the socket had accepted, then the end
++            peer.set_read_timeout(Some(Duration::from_secs(20)))
++                .unwrap();
++            let mut stream = vec![];
++            peer.read_to_end(&mut stream).unwrap();
++            assert!(stream.len() < n_sent as usize * 1205);
++            rice_sockets_unref(sockets);
++        }
++    }
++
+     #[test]
+     fn tcp_send_keeps_framing_when_full() {
+         const FRAME_LEN: usize = 1202;
+-- 
+2.43.0
+

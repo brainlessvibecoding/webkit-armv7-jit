@@ -1,0 +1,197 @@
+From f7ccfff2721ae9e8368c2b7c0538ba2796dc8c8e Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 18:59:42 +0100
+Subject: [PATCH] rice-proto: charge a timeout to the check it belongs to
+
+The checks of a socket share a STUN agent. The first check in progress
+took the timeout of any request on the socket, so an unreachable
+candidate could fail the pair that was being nominated.
+
+A pair whose nomination timed out also stayed valid under the address the
+peer had seen, and was nominated a second time. Leave what the controlled
+side found out alone, as the peer decides there.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-proto/src/conncheck.rs | 131 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 120 insertions(+), 11 deletions(-)
+
+diff --git a/rice-proto/src/conncheck.rs b/rice-proto/src/conncheck.rs
+index ca6e230..21eb9ba 100644
+--- a/rice-proto/src/conncheck.rs
++++ b/rice-proto/src/conncheck.rs
+@@ -939,20 +939,30 @@ impl ConnCheckList {
+         self.handle_failed_pairs();
+     }
+ 
++    fn in_progress_check_idx(&self, request: TransactionId) -> Option<usize> {
++        self.pairs.iter().position(|check| {
++            check.state() == CandidatePairState::InProgress && check.stun_request == Some(request)
++        })
++    }
++
+     /// Fail a check that got no response, and what an earlier check found out about the same pair
+     /// if this one was to nominate it. Otherwise the pair would be nominated again and again.
+     fn check_timed_out(&mut self, idx: usize) {
+         let check = &mut self.pairs[idx];
+         check.set_state(CandidatePairState::Failed);
+         self.have_failed_pairs = true;
+-        if !check.nominate() {
++        if !check.nominate() || !self.controlling {
+             return;
+         }
+         let pair = check.pair.clone();
+         for check in self.pairs.iter_mut().filter(|check| {
++            // the peer may have seen another address of the local candidate
+             !check.nominate()
+                 && check.state() == CandidatePairState::Succeeded
+-                && candidate_pair_is_same_connection(&check.pair, &pair)
++                && check.pair.local.component_id == pair.local.component_id
++                && check.pair.local.transport_type == pair.local.transport_type
++                && check.pair.local.base_address == pair.local.base_address
++                && check.pair.remote.address == pair.remote.address
+         }) {
+             check.set_state(CandidatePairState::Failed);
+         }
+@@ -3978,15 +3988,20 @@ impl ConnCheckListSet {
+                         if let Some(agent) = checklist.mut_agent_by_id(agent_id) {
+                             trace!("polling existing stun request for check {conncheck_id}");
+                             match agent.poll(now) {
+-                                StunAgentPollRet::TransactionTimedOut(_request) => {
+-                                    checklist.check_cancel_retransmissions(conncheck_id);
+-                                    checklist.check_timed_out(idx);
++                                // The agent has the requests of every pair on its socket, not
++                                // only the one of this check.
++                                StunAgentPollRet::TransactionTimedOut(request) => {
++                                    if let Some(idx) = checklist.in_progress_check_idx(request) {
++                                        checklist.check_timed_out(idx);
++                                    }
++                                    lowest_wait = now;
+                                 }
+-                                StunAgentPollRet::TransactionCancelled(_request) => {
+-                                    checklist.check_cancel_retransmissions(conncheck_id);
+-                                    let check = &mut checklist.pairs[idx];
+-                                    check.set_state(CandidatePairState::Failed);
+-                                    checklist.have_failed_pairs = true;
++                                StunAgentPollRet::TransactionCancelled(request) => {
++                                    if let Some(idx) = checklist.in_progress_check_idx(request) {
++                                        checklist.pairs[idx].set_state(CandidatePairState::Failed);
++                                        checklist.have_failed_pairs = true;
++                                    }
++                                    lowest_wait = now;
+                                 }
+                                 StunAgentPollRet::WaitUntil(wait) => {
+                                     if wait < lowest_wait {
+@@ -7508,7 +7523,6 @@ mod tests {
+         let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
+         let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
+         let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Tcp);
+-        let checklist_id = state.local_list().checklist_id;
+         // another connection
+         state
+             .local
+@@ -7737,6 +7751,101 @@ mod tests {
+         }
+     }
+ 
++    /// Answer the checks to the remote candidate at the times given, nothing else. Returns the
++    /// state the component ends in and when.
++    fn run_with_late_responses(
++        state: &mut FineControl,
++        check_from: Duration,
++        nominate_from: Option<Duration>,
++        response_address: Option<SocketAddr>,
++    ) -> (ComponentConnectionState, Duration) {
++        let remote = state.remote.candidate.address;
++        let step = Duration::from_millis(200);
++        let mut elapsed = Duration::ZERO;
++        while elapsed < Duration::from_secs(200) {
++            let now = Instant::ZERO + elapsed;
++            for _ in 0..4 {
++                if let CheckListSetPollRet::Event {
++                    checklist_id: _,
++                    event: ConnCheckEvent::ComponentState(_, component_state),
++                } = state.local.checklist_set.poll(now)
++                {
++                    if component_state != ComponentConnectionState::Connecting {
++                        return (component_state, elapsed);
++                    }
++                }
++                while let Some(transmit) = state.local.checklist_set.poll_transmit(now) {
++                    let transmit = transmit.transmit;
++                    let nominating = state
++                        .local_list()
++                        .pairs
++                        .iter()
++                        .any(|check| check.nominate());
++                    let from = if nominating {
++                        nominate_from
++                    } else {
++                        Some(check_from)
++                    };
++                    if transmit.to != remote || from.is_none_or(|from| elapsed < from) {
++                        continue;
++                    }
++                    let mut response =
++                        send_next_check_and_response(&state.local.peer, &state.remote);
++                    if let Some(address) = response_address {
++                        response = response.response_address(address);
++                    }
++                    response.response(&mut state.local.checklist_set, transmit, now);
++                }
++            }
++            elapsed += step;
++        }
++        panic!("still connecting");
++    }
++
++    #[test]
++    fn timeout_of_another_check_on_the_socket() {
++        let _log = crate::tests::test_init_log();
++        let mut state = FineControl::builder().build();
++        let dead = Candidate::builder(
++            1,
++            CandidateType::Host,
++            TransportType::Udp,
++            "9",
++            "127.0.0.1:4002".parse().unwrap(),
++        )
++        .priority(1)
++        .build();
++        state.local_list().add_remote_candidate(dead);
++        state.local_list().end_of_local_candidates();
++        state.local_list().end_of_remote_candidates();
++        // the check of the dead candidate expires while the other pair is being nominated
++        let (component_state, elapsed) = run_with_late_responses(
++            &mut state,
++            Duration::from_secs(10),
++            Some(Duration::from_secs(41)),
++            None,
++        );
++        assert_eq!(component_state, ComponentConnectionState::Connected);
++        assert!(elapsed > Duration::from_secs(40));
++    }
++
++    #[test]
++    fn nomination_timed_out_behind_nat() {
++        let _log = crate::tests::test_init_log();
++        let mut state = FineControl::builder().build();
++        state.local_list().end_of_local_candidates();
++        state.local_list().end_of_remote_candidates();
++        let (component_state, elapsed) = run_with_late_responses(
++            &mut state,
++            Duration::ZERO,
++            None,
++            Some("10.0.0.1:5000".parse().unwrap()),
++        );
++        assert_eq!(component_state, ComponentConnectionState::Failed);
++        // it was nominated once
++        assert!(elapsed < Duration::from_secs(45), "{elapsed:?}");
++    }
++
+     #[test]
+     fn data_after_close() {
+         let _log = crate::tests::test_init_log();
+-- 
+2.43.0
+

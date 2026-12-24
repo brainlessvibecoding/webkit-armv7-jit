@@ -1,0 +1,164 @@
+From 4dd368278c63ed447083fb0908f6705903b2d2b1 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 21:51:58 +0100
+Subject: [PATCH] rice-io: add rice_sockets_get_tcp_unsent()
+
+A TCP connection to a TURN server can take data slower than the caller
+sends it. With TLS the records are kept until 1 MiB waits and the connection
+is given up, and until then everything on it is late by all that waits.
+Tell how much that is and how long it takes, so that the caller can leave
+out media before it is encrypted.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 99 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 99 insertions(+)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index 3e5ff14..87c6bc5 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -19,6 +19,7 @@ use std::collections::{HashMap, VecDeque};
+ use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+ use std::os::fd::{AsFd, AsRawFd};
+ use std::sync::{Arc, Mutex, Once, OnceLock};
++use std::time::Duration;
+ use std::{panic, thread};
+ 
+ use tracing::{debug, trace, warn};
+@@ -548,6 +549,12 @@ impl TcpSender {
+         Ok(())
+     }
+ 
++    /// Bytes that were accepted for the connection and not sent on it yet, and how long they take
++    /// at the rate the connection has now.
++    fn unsent(&self) -> (usize, Duration) {
++        unsent_with_socket(&self.socket, self.unsent.len())
++    }
++
+     /// Write once, 0 when the socket is full.
+     fn write(&self, data: &[u8]) -> std::io::Result<usize> {
+         use std::io::{ErrorKind, Write};
+@@ -562,6 +569,42 @@ impl TcpSender {
+     }
+ }
+ 
++/// `unsent` bytes with those the system keeps because the peer or the network don't accept more.
++#[cfg(target_os = "linux")]
++fn unsent_with_socket(socket: &RiceTcpSocket, unsent: usize) -> (usize, Duration) {
++    // linux/sockios.h, the queued data without what waits for an acknowledgement only
++    const SIOCOUTQNSD: u32 = 0x894B;
++
++    let fd = socket.socket.as_fd().as_raw_fd();
++    let mut queued: libc::c_int = 0;
++    let mut info: libc::tcp_info = unsafe { core::mem::zeroed() };
++    let mut info_len = core::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
++    unsafe {
++        if libc::ioctl(fd, SIOCOUTQNSD as _, &mut queued) < 0
++            || libc::getsockopt(
++                fd,
++                libc::IPPROTO_TCP,
++                libc::TCP_INFO,
++                (&raw mut info).cast(),
++                &mut info_len,
++            ) < 0
++        {
++            return (unsent, Duration::ZERO);
++        }
++    }
++
++    // A congestion window is sent in each round trip.
++    let unsent = unsent + queued.max(0) as usize;
++    let window = (info.tcpi_snd_cwnd as u64 * info.tcpi_snd_mss as u64).max(1);
++    let delay = Duration::from_micros(unsent as u64 * info.tcpi_rtt as u64 / window);
++    (unsent, delay)
++}
++
++#[cfg(not(target_os = "linux"))]
++fn unsent_with_socket(_socket: &RiceTcpSocket, unsent: usize) -> (usize, Duration) {
++    (unsent, Duration::ZERO)
++}
++
+ /// A collection of sockets that can be waited on concurrently.
+ #[derive(Debug)]
+ pub struct RiceSockets {
+@@ -1174,6 +1217,45 @@ pub unsafe extern "C" fn rice_sockets_send(
+     }
+ }
+ 
++/// The number of bytes given to `rice_sockets_send()` for a TCP connection that wait to be sent.
++///
++/// `delay_ms` may be NULL. It is set to the milliseconds that they take, estimated from the
++/// congestion window and the round trip time, or 0 on a system where these are not known. A peer
++/// that stops to read is only seen in the number of bytes.
++///
++/// It grows while more is sent than the network or the peer accept. The connection is given up when
++/// too much waits on one that carries TLS: the caller should leave out data that is of no use when
++/// it is late, before it is encrypted.
++///
++/// Returns 0 if the connection has not been added to this `RiceSockets`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rice_sockets_get_tcp_unsent(
++    sockets: *mut RiceSockets,
++    local_addr: *const RiceAddress,
++    remote_addr: *const RiceAddress,
++    delay_ms: *mut u32,
++) -> usize {
++    unsafe {
++        let sockets = Arc::from_raw(sockets);
++        let local_addr = RiceAddress::into_rice_none(mut_override(local_addr));
++        let remote_addr = RiceAddress::into_rice_none(mut_override(remote_addr));
++        let inner = sockets.inner.lock().unwrap();
++        let (unsent, delay) = inner
++            .tcp_sockets
++            .get(&(*local_addr, *remote_addr))
++            .map_or((0, Duration::ZERO), |tcp| {
++                tcp.sender.lock().unwrap().unsent()
++            });
++        if !delay_ms.is_null() {
++            *delay_ms = delay.as_millis().min(u32::MAX as u128) as u32;
++        }
++
++        drop(inner);
++        core::mem::forget(sockets);
++        unsent
++    }
++}
++
+ /// A received sequence of bytes from a particular resource.
+ #[repr(C)]
+ pub struct RiceIoData {
+@@ -1804,6 +1886,17 @@ mod tests {
+                 );
+                 n_sent += 1;
+             }
++            // with what the socket holds
++            let null = core::ptr::null_mut();
++            let waiting = rice_sockets_get_tcp_unsent(sockets, &from, &to, null);
++            assert!(waiting >= unsent());
++            assert!(waiting <= n_sent as usize * 1205);
++            let mut delay = u32::MAX;
++            assert_eq!(
++                rice_sockets_get_tcp_unsent(sockets, &to, &from, &mut delay),
++                0
++            );
++            assert_eq!(delay, 0);
+ 
+             // the peer reads again, and the rest comes without another send
+             peer.set_read_timeout(Some(Duration::from_secs(20)))
+@@ -1811,6 +1904,12 @@ mod tests {
+             let mut stream = vec![0; n_sent as usize * 1205];
+             peer.read_exact(&mut stream).unwrap();
+             assert_eq!(unsent(), 0);
++            delay = u32::MAX;
++            assert_eq!(
++                rice_sockets_get_tcp_unsent(sockets, &from, &to, &mut delay),
++                0
++            );
++            assert_eq!(delay, 0);
+ 
+             for (i, frame) in stream.chunks(1205).enumerate() {
+                 assert_eq!(frame, tls_frame(i as u32));
+-- 
+2.43.0
+

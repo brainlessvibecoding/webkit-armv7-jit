@@ -1,0 +1,896 @@
+From 7574ad9e5d3c9f4e735e9eadba513487ea688188 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 18:14:41 +0100
+Subject: [PATCH 17/20] rice-proto: fail the pairs of a lost TCP connection
+
+Nothing told the agent that a TCP connection was closed, and a TURN client
+that was closed stayed in use: the component was connected for ever, and
+nothing was sent or received.
+
+Add Stream::handle_tcp_closed() and rice_stream_handle_tcp_closed(). The
+pairs that use the connection fail, also when they are selected, and so does
+their component. The same is done when a TURN client reports that it is
+closed, e.g. because its allocation could not be refreshed, and when a
+server refuses a permission, which failed the pairs of other servers too.
+
+A TURN client can now go while its checks run, or before the agent is
+closed: neither may panic. Its socket stays when another client needs it.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-c/src/bindings.rs      |   9 +
+ rice-c/src/stream.rs        |  12 +
+ rice-proto/src/capi.rs      |  26 ++
+ rice-proto/src/conncheck.rs | 517 ++++++++++++++++++++++++++++++++++--
+ rice-proto/src/gathering.rs |  20 +-
+ rice-proto/src/stream.rs    |  17 ++
+ 6 files changed, 572 insertions(+), 29 deletions(-)
+
+diff --git a/rice-c/src/bindings.rs b/rice-c/src/bindings.rs
+index 2565c8f..d73928b 100644
+--- a/rice-c/src/bindings.rs
++++ b/rice-c/src/bindings.rs
+@@ -862,6 +862,15 @@ unsafe extern "C" {
+         now_nanos: i64,
+     );
+ }
++unsafe extern "C" {
++    #[doc = " Notify that a TCP connection of the `RiceStream` was closed by the remote side or was lost.\n\n `from` is the local address, and `to` the remote address of the connection, the caller keeps both.\n `rice_agent_poll()` should be called at the next earliest opportunity."]
++    pub fn rice_stream_handle_tcp_closed(
++        stream: *mut RiceStream,
++        from: *const RiceAddress,
++        to: *const RiceAddress,
++        now_nanos: i64,
++    );
++}
+ unsafe extern "C" {
+     #[doc = " Construct a new set of ICE/TURN credentials."]
+     pub fn rice_credentials_new(
+diff --git a/rice-c/src/stream.rs b/rice-c/src/stream.rs
+index e329ccb..59b610c 100644
+--- a/rice-c/src/stream.rs
++++ b/rice-c/src/stream.rs
+@@ -216,6 +216,18 @@ impl Stream {
+         }
+     }
+ 
++    /// Notify that a TCP connection of this stream was closed by the remote side or was lost.
++    pub fn handle_tcp_closed(&self, from: &crate::Address, to: &crate::Address, now: Instant) {
++        unsafe {
++            crate::ffi::rice_stream_handle_tcp_closed(
++                self.ffi,
++                from.as_c(),
++                to.as_c(),
++                now.as_nanos(),
++            )
++        }
++    }
++
+     /// The list of component ids available in this stream
+     pub fn component_ids(&self) -> Vec<usize> {
+         unsafe {
+diff --git a/rice-proto/src/capi.rs b/rice-proto/src/capi.rs
+index 0ea768e..657a3cb 100644
+--- a/rice-proto/src/capi.rs
++++ b/rice-proto/src/capi.rs
+@@ -1538,6 +1538,32 @@ pub unsafe extern "C" fn rice_stream_handle_allocated_socket(
+     }
+ }
+ 
++/// Notify that a TCP connection of the `RiceStream` was closed by the remote side or was lost.
++///
++/// `from` is the local address, and `to` the remote address of the connection, the caller keeps both.
++/// `rice_agent_poll()` should be called at the next earliest opportunity.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rice_stream_handle_tcp_closed(
++    stream: *mut RiceStream,
++    from: *const RiceAddress,
++    to: *const RiceAddress,
++    now_nanos: i64,
++) {
++    unsafe {
++        let stream = Arc::from_raw(stream);
++        let now = Instant::from_nanos(now_nanos);
++        let mut proto_agent = stream.proto_agent.lock().unwrap();
++        let mut proto_stream = proto_agent.mut_stream(stream.stream_id).unwrap();
++
++        let from = RiceAddress::into_rice_none(from);
++        let to = RiceAddress::into_rice_none(to);
++        proto_stream.handle_tcp_closed(from.inner(), to.inner(), now);
++
++        drop(proto_agent);
++        core::mem::forget(stream);
++    }
++}
++
+ /// ICE/TURN credentials.
+ #[derive(Debug, Clone)]
+ #[repr(transparent)]
+diff --git a/rice-proto/src/conncheck.rs b/rice-proto/src/conncheck.rs
+index 483eeb9..10b9727 100644
+--- a/rice-proto/src/conncheck.rs
++++ b/rice-proto/src/conncheck.rs
+@@ -483,6 +483,8 @@ pub struct ConnCheckList {
+     stun_auth_remote: ShortTermAuth,
+     turn_clients: Vec<CheckTurnClient>,
+     pending_delete_turn_clients: Vec<CheckTurnClient>,
++    /// Pairs failed and [`Self::handle_failed_pairs`] was not called yet.
++    have_failed_pairs: bool,
+     tcp_buffers: BTreeMap<(SocketAddr, SocketAddr), TcpBuffer>,
+     pending_turn_permissions: VecDeque<(StunAgentId, TransportType, IpAddr)>,
+     pending_recv: VecDeque<PendingRecv>,
+@@ -493,6 +495,8 @@ pub struct ConnCheckList {
+ struct CheckTurnClient {
+     id: StunAgentId,
+     client: TurnClient,
++    /// The allocations, also after the client has lost them.
++    relayed_addresses: Vec<(TransportType, SocketAddr)>,
+     local_tcp_sockets: Vec<SocketAddr>,
+ }
+ 
+@@ -630,6 +634,7 @@ impl ConnCheckList {
+             stun_auth_remote,
+             turn_clients: Vec::new(),
+             pending_delete_turn_clients: Vec::new(),
++            have_failed_pairs: false,
+             tcp_buffers: BTreeMap::default(),
+             pending_turn_permissions: VecDeque::new(),
+             pending_recv: VecDeque::new(),
+@@ -874,11 +879,111 @@ impl ConnCheckList {
+             })
+     }
+ 
+-    fn remove_turn_client_by_id(&mut self, id: StunAgentId) -> Option<TurnClient> {
+-        if let Some(position) = self.turn_clients.iter().position(|client| id == client.id) {
+-            Some(self.turn_clients.remove(position).client)
+-        } else {
+-            None
++    fn remove_turn_client_by_id(&mut self, id: StunAgentId) -> Option<CheckTurnClient> {
++        let position = self.turn_clients.iter().position(|client| id == client.id)?;
++        Some(self.turn_clients.remove(position))
++    }
++
++    /// The connection to a TURN server is lost and all of its allocations with it.
++    fn turn_client_closed(&mut self, id: StunAgentId) {
++        let Some(mut client) = self.remove_turn_client_by_id(id) else {
++            return;
++        };
++        info!(
++            "lost the connection to TURN server {}",
++            client.client.remote_addr()
++        );
++        client.client.protocol_error();
++        self.pending_turn_permissions
++            .retain(|(turn_id, _, _)| *turn_id != id);
++        self.pending_turn_tcp_connect
++            .retain(|pending| pending.turn_id != id);
++        let relayed_addresses = core::mem::take(&mut client.relayed_addresses);
++        // The socket is removed from there.
++        self.pending_delete_turn_clients.push(client);
++        self.fail_pairs(|check| {
++            check.pair.local.candidate_type == CandidateType::Relayed
++                && relayed_addresses.contains(&(
++                    check.pair.local.transport_type,
++                    check.pair.local.base_address,
++                ))
++        });
++    }
++
++    /// Whether a TURN client or a connectivity check sends from this local address.
++    fn uses_socket(
++        &self,
++        transport: TransportType,
++        local_addr: SocketAddr,
++        remote_addr: SocketAddr,
++    ) -> bool {
++        self.find_agent_for_5tuple(transport, local_addr, remote_addr)
++            .is_some()
++            || self
++                .turn_clients
++                .iter()
++                .chain(self.pending_delete_turn_clients.iter())
++                .any(|client| {
++                    client.client.transport() == transport
++                        && client.client.local_addr() == local_addr
++                        && (transport == TransportType::Udp
++                            || client.client.remote_addr() == remote_addr)
++                })
++    }
++
++    /// Fail pairs that have lost their connection, whether they are selected or not.
++    fn fail_pairs<F: Fn(&ConnCheck) -> bool>(&mut self, lost: F) {
++        for check in self.pairs.iter_mut().filter(|check| lost(check)) {
++            check.set_state(CandidatePairState::Failed);
++        }
++        self.handle_failed_pairs();
++    }
++
++    /// Fail the components that have lost their selected pair.
++    fn handle_failed_pairs(&mut self) {
++        let is_failed = |checks: &VecDeque<ConnCheck>, id: ConnCheckId| {
++            checks.iter().any(|check| {
++                check.conncheck_id == id && check.state() == CandidatePairState::Failed
++            })
++        };
++        self.triggered.retain(|&id| !is_failed(&self.pairs, id));
++        self.valid.retain(|&id| !is_failed(&self.pairs, id));
++        if self.state != CheckListState::Completed {
++            self.check_for_failure();
++            return;
++        }
++
++        // A pair that came after the nomination is never checked, it cannot take over.
++        let mut all_failed = true;
++        for (component_id, state) in self.component_ids.iter_mut() {
++            let mut any_failed = false;
++            let mut any_not_failed = false;
++            for check in self.pairs.iter().filter(|check| {
++                check.pair.local.component_id == *component_id
++                    && self.nominated.contains(&check.conncheck_id)
++            }) {
++                if check.state() == CandidatePairState::Failed {
++                    any_failed = true;
++                } else {
++                    any_not_failed = true;
++                }
++            }
++            if any_not_failed {
++                all_failed = false;
++            } else if *state == ComponentConnectionState::Failed {
++                continue;
++            } else if any_failed {
++                *state = ComponentConnectionState::Failed;
++                self.events.push_front(ConnCheckEvent::ComponentState(
++                    *component_id,
++                    ComponentConnectionState::Failed,
++                ));
++            } else {
++                all_failed = false;
++            }
++        }
++        if all_failed {
++            self.set_state(CheckListState::Failed);
+         }
+     }
+ 
+@@ -981,6 +1086,7 @@ impl ConnCheckList {
+             let client = gathered.turn_agent.unwrap();
+             self.turn_clients.push(CheckTurnClient {
+                 id: turn_id.unwrap(),
++                relayed_addresses: client.relayed_addresses().collect(),
+                 client: *client,
+                 local_tcp_sockets: Default::default(),
+             });
+@@ -2508,6 +2614,20 @@ impl ConnCheckListSet {
+                     };
+                 }
+                 TurnRecvRet::Ignored(ignored) => {
++                    if client.transport() != TransportType::Udp {
++                        // Nobody else uses the connection to the server.
++                        self.incoming_pending_turn_data(
++                            checklist_i2,
++                            component_id,
++                            (turn_id, turn_server_addr),
++                            now,
++                        );
++                        return HandleRecvReply {
++                            handled: true,
++                            have_more_data: true,
++                            data: None,
++                        };
++                    }
+                     transmit = ignored;
+                 }
+                 TurnRecvRet::PeerData(peer) => {
+@@ -2567,6 +2687,48 @@ impl ConnCheckListSet {
+         self.incoming_data_or_stun(checklist_i, component_id, transmit, None)
+     }
+ 
++    /// Handle that the remote side closed a TCP connection, or that the connection was lost.
++    #[tracing::instrument(name = "conncheck_tcp_closed", level = "debug", skip(self, now))]
++    pub fn tcp_closed(&mut self, local_addr: SocketAddr, remote_addr: SocketAddr, now: Instant) {
++        for checklist in self.checklists.iter_mut() {
++            let mut closed = Vec::new();
++            for client in checklist.turn_clients.iter_mut().filter(|client| {
++                client.client.transport() == TransportType::Tcp
++                    && client.client.remote_addr() == remote_addr
++            }) {
++                if client.client.local_addr() == local_addr {
++                    closed.push(client.id);
++                } else if client.local_tcp_sockets.contains(&local_addr) {
++                    // only the connection to one peer
++                    client.local_tcp_sockets.retain(|addr| *addr != local_addr);
++                    client.client.tcp_closed(local_addr, remote_addr, now);
++                }
++            }
++            for id in closed {
++                checklist.turn_client_closed(id);
++            }
++            for client in checklist
++                .pending_delete_turn_clients
++                .iter_mut()
++                .filter(|client| {
++                    client.client.transport() == TransportType::Tcp
++                        && client.client.remote_addr() == remote_addr
++                        && client.client.local_addr() == local_addr
++                })
++            {
++                client.client.protocol_error();
++            }
++
++            checklist.tcp_buffers.remove(&(local_addr, remote_addr));
++            let agent_id = checklist
++                .find_agent_for_5tuple(TransportType::Tcp, local_addr, remote_addr)
++                .map(|(id, _agent)| id);
++            if agent_id.is_some() {
++                checklist.fail_pairs(|check| check.agent_id() == agent_id);
++            }
++        }
++    }
++
+     /// Handle data that a peer sent to the relayed address of a TURN client.
+     fn incoming_turn_data(
+         &mut self,
+@@ -3168,7 +3330,11 @@ impl ConnCheckListSet {
+                         checklist.pending_turn_tcp_connect.pop();
+                         return Ok(None);
+                     };
+-                    client.tcp_connect(remote_addr, now).unwrap();
++                    if let Err(e) = client.tcp_connect(remote_addr, now) {
++                        warn!("failed to connect to {remote_addr} through the TURN server: {e}");
++                        checklist.pending_turn_tcp_connect.pop();
++                        checklist.fail_pairs(|check| check.conncheck_id == conncheck_id);
++                    }
+                     return Ok(None);
+                 } else {
+                     return Ok(Some(CheckListSetSocket {
+@@ -3351,17 +3517,21 @@ impl ConnCheckListSet {
+                 return;
+             }
+             let checklist = &mut self.checklists[checklist_i];
+-            let mut turn_client = checklist.remove_turn_client_by_id(turn_id).unwrap();
+-            let _ = turn_client.delete(now);
++            let Some(mut turn_client) = checklist.remove_turn_client_by_id(turn_id) else {
++                // it is being deleted already
++                return;
++            };
++            let _ = turn_client.client.delete(now);
++            turn_client.local_tcp_sockets.clear();
+             let checklist = &mut self.checklists[checklist_i];
+-            checklist.pending_delete_turn_clients.push(CheckTurnClient {
+-                id: turn_id,
+-                client: turn_client,
+-                local_tcp_sockets: Default::default(),
+-            });
++            checklist.pending_delete_turn_clients.push(turn_client);
+             // socket remove will occur when the delete reply is received, or on timeout
+             return;
+         }
++        if check.pair.local.candidate_type == CandidateType::Relayed {
++            // the TURN client is gone already, and the relayed address is not a local socket
++            return;
++        }
+         let checklist = &mut self.checklists[checklist_i];
+         if checklist
+             .turn_clients
+@@ -3435,7 +3605,7 @@ impl ConnCheckListSet {
+                 self.checklist_i = 0;
+             }
+ 
+-            let checklist = &mut self.checklists[self.checklist_i];
++            let mut checklist = &mut self.checklists[self.checklist_i];
+             while let Some((turn_id, transport, remote_ip)) =
+                 checklist.pending_turn_permissions.pop_back()
+             {
+@@ -3455,6 +3625,7 @@ impl ConnCheckListSet {
+             }
+ 
+             let checklist_id = checklist.checklist_id;
++            let mut closed_turn_client = None;
+             for idx in 0..checklist.turn_clients.len() {
+                 let client = &mut checklist.turn_clients[idx];
+                 let turn_id = client.id;
+@@ -3483,10 +3654,14 @@ impl ConnCheckListSet {
+                                 if check.pair.local.candidate_type != CandidateType::Relayed
+                                     || check.pair.remote.address.ip() != peer_addr
+                                     || check.pair.local.transport_type != transport
++                                    || !client
++                                        .relayed_addresses
++                                        .contains(&(transport, check.pair.local.base_address))
+                                 {
+                                     continue;
+                                 }
+                                 check.set_state(CandidatePairState::Failed);
++                                checklist.have_failed_pairs = true;
+                             }
+                         }
+                         TurnEvent::ChannelCreated(_transport, _peer_addr) => (),
+@@ -3572,7 +3747,10 @@ impl ConnCheckListSet {
+                 }
+ 
+                 match client.client.poll(now) {
+-                    TurnPollRet::Closed => (),
++                    TurnPollRet::Closed => {
++                        closed_turn_client = Some(turn_id);
++                        break;
++                    }
+                     TurnPollRet::WaitUntil(wait) => {
+                         all_turn_closed = false;
+                         if wait == now {
+@@ -3596,6 +3774,10 @@ impl ConnCheckListSet {
+                         local_addr,
+                         remote_addr,
+                     } => {
++                        if local_addr == client.client.local_addr() {
++                            closed_turn_client = Some(turn_id);
++                            break;
++                        }
+                         return CheckListSetPollRet::RemoveSocket {
+                             checklist_id,
+                             // FIXME: hardcoded component
+@@ -3633,6 +3815,13 @@ impl ConnCheckListSet {
+                     }
+                 }
+             }
++            if core::mem::take(&mut checklist.have_failed_pairs) {
++                checklist.handle_failed_pairs();
++            }
++            if let Some(turn_id) = closed_turn_client {
++                checklist.turn_client_closed(turn_id);
++                return CheckListSetPollRet::WaitUntil(now);
++            }
+             let mut idx = 0;
+             while let Some(client) = checklist.pending_delete_turn_clients.get_mut(idx) {
+                 // Nobody is interested any more, but the client waits for it.
+@@ -3641,14 +3830,15 @@ impl ConnCheckListSet {
+                     TurnPollRet::Closed => {
+                         let client = checklist.pending_delete_turn_clients.remove(idx).client;
+                         let transport = client.transport();
+-                        if checklist
+-                            .find_agent_for_5tuple(
++                        let in_use = self.checklists.iter().any(|checklist| {
++                            checklist.uses_socket(
+                                 transport,
+                                 client.local_addr(),
+                                 client.remote_addr(),
+                             )
+-                            .is_none()
+-                        {
++                        });
++                        checklist = &mut self.checklists[self.checklist_i];
++                        if !in_use {
+                             return CheckListSetPollRet::RemoveSocket {
+                                 checklist_id,
+                                 // FIXME; hardcoded component id
+@@ -3683,6 +3873,11 @@ impl ConnCheckListSet {
+                         local_addr,
+                         remote_addr,
+                     } => {
++                        if local_addr == client.client.local_addr() {
++                            // closed as well, which removes the socket
++                            client.client.protocol_error();
++                            continue;
++                        }
+                         return CheckListSetPollRet::RemoveSocket {
+                             checklist_id: checklist.checklist_id,
+                             // FIXME: hardcoded component
+@@ -3981,7 +4176,10 @@ impl ConnCheckListSet {
+                     let transmit = transmit.reinterpret_data(|data| data.to_vec());
+ 
+                     let transport = transmit.transport;
+-                    let client = checklist.mut_turn_client_by_id(turn_id).unwrap();
++                    let Some(client) = checklist.mut_turn_client_by_id(turn_id) else {
++                        // the request will time out
++                        continue;
++                    };
+                     match client.send_to(transport, transmit.to, transmit.data, now) {
+                         Ok(transmit) => {
+                             if let Some(transmit) = transmit {
+@@ -4095,7 +4293,7 @@ impl ConnCheckListSet {
+                 return;
+             };
+             let local_addr = local_addr.ok();
+-            client
++            if let Err(e) = client
+                 .client
+                 .allocated_tcp_socket(
+                     pending.turn_connect_id.unwrap(),
+@@ -4108,7 +4306,10 @@ impl ConnCheckListSet {
+                     local_addr,
+                     now,
+                 )
+-                .unwrap();
++            {
++                warn!("the TURN client does not want the TCP socket any longer: {e}");
++                return;
++            }
+             if let Some(local_addr) = local_addr {
+                 client.local_tcp_sockets.push(local_addr);
+             }
+@@ -5661,9 +5862,7 @@ mod tests {
+         //));
+     }
+ 
+-    #[test]
+-    fn conncheck_tcp_active() {
+-        let _log = crate::tests::test_init_log();
++    fn tcp_active_connect() -> (FineControl, CandidatePair, Instant) {
+         let mut state = FineControl::builder();
+         state.local_peer_builder = state
+             .local_peer_builder
+@@ -5809,6 +6008,13 @@ mod tests {
+             CheckListSetPollRet::Completed
+         ));
+ 
++        (state, pair, now)
++    }
++
++    #[test]
++    fn conncheck_tcp_active() {
++        let _log = crate::tests::test_init_log();
++        let (mut state, pair, now) = tcp_active_connect();
+         state.local.checklist_set.close(now);
+ 
+         let CheckListSetPollRet::RemoveSocket {
+@@ -5828,6 +6034,25 @@ mod tests {
+         };
+     }
+ 
++    #[test]
++    fn conncheck_tcp_closed() {
++        let _log = crate::tests::test_init_log();
++        let (mut state, pair, now) = tcp_active_connect();
++        state.local.checklist_set.tcp_closed(
++            pair.local.base_address,
++            pair.remote.address,
++            now,
++        );
++        assert!(matches!(
++            state.local.checklist_set.poll(now),
++            CheckListSetPollRet::Event {
++                checklist_id: _,
++                event: ConnCheckEvent::ComponentState(1, ComponentConnectionState::Failed),
++            }
++        ));
++        assert_eq!(state.local_list().state(), CheckListState::Failed);
++    }
++
+     #[test]
+     fn conncheck_tcp_passive() {
+         let _log = crate::tests::test_init_log();
+@@ -6878,8 +7103,8 @@ mod tests {
+         }
+     }
+ 
+-    /// Connect to the peer over a UDP allocation of a TURN server.
+-    fn turn_connect_udp(client_transport: TransportType) -> (FineControl, TurnServer, Instant) {
++    /// Start the first check over a UDP allocation of a TURN server.
++    fn turn_start_udp(client_transport: TransportType) -> (FineControl, TurnServer, Instant) {
+         let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
+         let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
+         let turn_alloc_addr = "127.0.0.1:3000".parse::<SocketAddr>().unwrap();
+@@ -6951,6 +7176,13 @@ mod tests {
+             unreachable!();
+         };
+ 
++        (state, turn_server, now)
++    }
++
++    /// Connect to the peer over a UDP allocation of a TURN server.
++    fn turn_connect_udp(client_transport: TransportType) -> (FineControl, TurnServer, Instant) {
++        let (mut state, turn_server, now) = turn_start_udp(client_transport);
++
+         let pair = CandidatePair::new(
+             state.local.peer.candidate.clone(),
+             state.remote.candidate.clone(),
+@@ -7151,6 +7383,237 @@ mod tests {
+         }
+     }
+ 
++    /// The selected pair is lost with the TURN client.
++    fn assert_turn_lost(state: &mut FineControl, now: Instant) {
++        let mut failed = false;
++        let mut removed = false;
++        for _ in 0..10 {
++            match state.local.checklist_set.poll(now) {
++                CheckListSetPollRet::Event {
++                    checklist_id: _,
++                    event: ConnCheckEvent::ComponentState(1, ComponentConnectionState::Failed),
++                } => {
++                    assert!(!failed);
++                    failed = true;
++                }
++                CheckListSetPollRet::RemoveSocket {
++                    transport: TransportType::Tcp,
++                    ..
++                } => {
++                    assert!(!removed);
++                    removed = true;
++                }
++                CheckListSetPollRet::WaitUntil(_) | CheckListSetPollRet::Completed => (),
++                ret => panic!("{ret:?}"),
++            }
++        }
++        assert!(failed);
++        assert!(removed);
++        assert_eq!(state.local_list().state(), CheckListState::Failed);
++        assert!(state.local_list().turn_clients.is_empty());
++        assert!(state.local_list().pending_delete_turn_clients.is_empty());
++
++        state.local.checklist_set.close(now);
++        assert_closed(state, now);
++    }
++
++    fn assert_closed(state: &mut FineControl, now: Instant) {
++        for _ in 0..10 {
++            if matches!(
++                state.local.checklist_set.poll(now),
++                CheckListSetPollRet::Closed
++            ) {
++                return;
++            }
++        }
++        panic!("not closed");
++    }
++
++    #[test]
++    fn turn_tcp_closed() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
++        let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Tcp);
++        let checklist_id = state.local_list().checklist_id;
++        // another connection
++        state
++            .local
++            .checklist_set
++            .tcp_closed(turn_addr, local_addr, now);
++        assert_eq!(state.local_list().state(), CheckListState::Completed);
++        state
++            .local
++            .checklist_set
++            .tcp_closed(local_addr, turn_addr, now);
++        assert_turn_lost(&mut state, now);
++    }
++
++    #[test]
++    fn turn_tcp_closed_with_check_in_progress() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
++        for requested in [false, true] {
++            let (mut state, _turn_server, mut now) = turn_start_udp(TransportType::Tcp);
++            if requested {
++                state.local.checklist_set.poll_transmit(now).unwrap();
++            }
++            state
++                .local
++                .checklist_set
++                .tcp_closed(local_addr, turn_addr, now);
++            // the request is not sent again without the TURN client
++            for i in 0..200 {
++                state.local.checklist_set.poll(now);
++                while state.local.checklist_set.poll_transmit(now).is_some() {
++                    assert!(i < 2);
++                }
++                now += Duration::from_millis(250);
++            }
++            assert!(state
++                .local_list()
++                .pairs
++                .iter()
++                .all(|check| check.state() == CandidatePairState::Failed));
++        }
++    }
++
++    #[test]
++    fn turn_tcp_closed_and_close() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
++        let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Tcp);
++        state
++            .local
++            .checklist_set
++            .tcp_closed(local_addr, turn_addr, now);
++        state.local.checklist_set.close(now);
++        assert_closed(&mut state, now);
++    }
++
++    #[test]
++    fn turn_tcp_closed_with_late_candidate() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
++        let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Tcp);
++        let n_pairs = state.local_list().pairs.len();
++        let late = |port| {
++            Candidate::builder(
++                1,
++                CandidateType::Host,
++                TransportType::Udp,
++                "9",
++                SocketAddr::new("127.0.0.1".parse().unwrap(), port),
++            )
++            .priority(100)
++            .build()
++        };
++        state.local_list().add_local_candidate(late(4001));
++        state.local_list().add_remote_candidate(late(4002));
++        assert!(state.local_list().pairs.len() > n_pairs);
++        state
++            .local
++            .checklist_set
++            .tcp_closed(local_addr, turn_addr, now);
++        assert_turn_lost(&mut state, now);
++    }
++
++    #[test]
++    fn turn_permission_lost() {
++        let _log = crate::tests::test_init_log();
++        let (mut state, _turn_server, mut now) = turn_connect_udp(TransportType::Udp);
++        // the server does not answer any longer
++        let mut failed = false;
++        for _ in 0..1200 {
++            if let CheckListSetPollRet::Event {
++                checklist_id: _,
++                event: ConnCheckEvent::ComponentState(1, ComponentConnectionState::Failed),
++            } = state.local.checklist_set.poll(now)
++            {
++                failed = true;
++                break;
++            }
++            while state.local.checklist_set.poll_transmit(now).is_some() {}
++            now += Duration::from_millis(500);
++        }
++        assert!(failed);
++        assert_eq!(state.local_list().state(), CheckListState::Failed);
++    }
++
++    #[test]
++    fn turn_clients_on_one_socket() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        for (transport, turn_addr) in [
++            (TransportType::Udp, "127.0.0.1:3479"),
++            (TransportType::Tcp, "127.0.0.1:3478"),
++        ] {
++            let turn_addr = turn_addr.parse::<SocketAddr>().unwrap();
++            let turn_alloc_addr = "127.0.0.1:3001".parse::<SocketAddr>().unwrap();
++            let (mut state, _turn_server, now) = turn_connect_udp(transport);
++            let credentials = TurnCredentials::new("tuser", "tpass");
++            let mut turn_server = TurnServer::new(transport, turn_addr, "realm".to_owned());
++            turn_server.add_user(
++                credentials.username().to_owned(),
++                credentials.password().to_owned(),
++            );
++            let config = turn_client_proto::api::TurnConfig::new(credentials);
++            let mut turn_client: TurnClient = match transport {
++                TransportType::Udp => TurnClientUdp::allocate(local_addr, turn_addr, config).into(),
++                TransportType::Tcp => TurnClientTcp::allocate(local_addr, turn_addr, config).into(),
++            };
++            let now = turn_allocate(&mut turn_client, &mut turn_server, turn_alloc_addr, now);
++            let candidate = Candidate::builder(
++                1,
++                CandidateType::Relayed,
++                TransportType::Udp,
++                "8",
++                turn_alloc_addr,
++            )
++            .priority(7000)
++            .base_address(turn_alloc_addr)
++            .related_address(local_addr)
++            .build();
++            state
++                .local_list()
++                .add_local_gathered_candidate(GatheredCandidate {
++                    candidate,
++                    turn_agent: Some(Box::new(turn_client)),
++                });
++            assert_eq!(state.local_list().turn_clients.len(), 2);
++
++            if transport == TransportType::Tcp {
++                // both have lost their connection
++                state
++                    .local
++                    .checklist_set
++                    .tcp_closed(local_addr, turn_addr, now);
++                assert_turn_lost(&mut state, now);
++                continue;
++            }
++            // the other one still needs the socket
++            state.local_list().turn_clients[0].client.protocol_error();
++            for _ in 0..10 {
++                let ret = state.local.checklist_set.poll(now);
++                assert!(!matches!(ret, CheckListSetPollRet::RemoveSocket { .. }));
++                while state.local.checklist_set.poll_transmit(now).is_some() {}
++            }
++            assert_eq!(state.local_list().turn_clients.len(), 1);
++            assert_eq!(state.local_list().state(), CheckListState::Failed);
++        }
++    }
++
++    #[test]
++    fn turn_client_error() {
++        let _log = crate::tests::test_init_log();
++        let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Tcp);
++        state.local_list().turn_clients[0].client.protocol_error();
++        assert_turn_lost(&mut state, now);
++    }
++
+     #[test]
+     fn turn_error_while_deleting() {
+         let _log = crate::tests::test_init_log();
+diff --git a/rice-proto/src/gathering.rs b/rice-proto/src/gathering.rs
+index a95f03e..e88d47d 100644
+--- a/rice-proto/src/gathering.rs
++++ b/rice-proto/src/gathering.rs
+@@ -681,12 +681,16 @@ impl StunGatherer {
+                                 lowest_wait = Some(new_time);
+                             }
+                         }
+-                        // gathering does not produce an TCP data connections.
++                        // gathering does not want TCP data connections, whatever the server says.
+                         TurnPollRet::AllocateTcpSocket {
+                             id: _,
+                             socket: _,
+                             peer_addr: _,
+-                        } => unreachable!(),
++                        } => (),
++                    }
++                    if turn_ret.is_some() {
++                        // the others are for the next call
++                        break;
+                     }
+                 }
+             }
+@@ -850,6 +854,18 @@ impl StunGatherer {
+         Some(cand)
+     }
+ 
++    /// Handle that a TCP connection to a STUN or TURN server was closed.
++    pub(crate) fn tcp_closed(&mut self, local_addr: SocketAddr, remote_addr: SocketAddr) {
++        for request in self.requests.iter_mut() {
++            if request.protocol.transport() == TransportType::Tcp
++                && request.base_addr == local_addr
++                && request.server == remote_addr
++            {
++                request.completed = true;
++            }
++        }
++    }
++
+     /// Provide the gatherer with data received from a socket.  If [`HandleStunReply::StunResponse`] is
+     /// returned, then `poll()` should to be called at the next earliest opportunity.
+     #[tracing::instrument(
+diff --git a/rice-proto/src/stream.rs b/rice-proto/src/stream.rs
+index a58083d..66b4ffe 100644
+--- a/rice-proto/src/stream.rs
++++ b/rice-proto/src/stream.rs
+@@ -446,6 +446,23 @@ impl<'a> StreamMut<'a> {
+         );
+     }
+ 
++    /// Notify that a TCP connection of this stream was closed by the remote side or was lost.
++    ///
++    /// Candidate pairs that need the connection fail, also when it was the connection to a TURN
++    /// server.  [`Agent::poll`](crate::agent::Agent::poll) should be called at the earliest
++    /// opportunity.
++    pub fn handle_tcp_closed(&mut self, from: SocketAddr, to: SocketAddr, now: Instant) {
++        let stream_state = self.agent.mut_stream_state(self.id).unwrap();
++        for component in stream_state.components.iter_mut().flatten() {
++            if component.gather_state == GatherProgress::InProgress {
++                if let Some(gather) = component.gatherer.as_mut() {
++                    gather.tcp_closed(from, to);
++                }
++            }
++        }
++        self.agent.checklistset.tcp_closed(from, to, now);
++    }
++
+     /// Add a local candidate for this stream.
+     ///
+     /// Returns whether the candidate was added internally.
+-- 
+2.43.0
+

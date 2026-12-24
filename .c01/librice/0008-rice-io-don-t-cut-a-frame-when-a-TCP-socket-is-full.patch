@@ -1,0 +1,148 @@
+From d5587f6d8e35f43c1a91ae9306eb26a814252500 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 05:02:53 +0100
+Subject: [PATCH] rice-io: don't cut a frame when a TCP socket is full
+
+write_all() on a non-blocking socket can write the first part of a frame and
+then fail. The peer takes the start of the next frame for the rest of this one
+and can't find any later frame. Keep the rest and send it first the next time,
+and refuse other frames as a whole until then.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 93 +++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 89 insertions(+), 4 deletions(-)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index 9ea0b51..6a00c35 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -417,6 +417,44 @@ struct UdpSocketTask {
+ struct TcpSocketTask {
+     inner: Arc<RiceTcpSocket>,
+     readable: PollReadableTask,
++    // the end of a frame that the socket accepted only in part
++    unsent: Vec<u8>,
++}
++
++impl TcpSocketTask {
++    /// Send a complete frame, or nothing of it, so that the peer can always find the next frame.
++    fn send(&mut self, frame: &[u8]) -> std::io::Result<()> {
++        if !self.unsent.is_empty() {
++            let written = self.write(&self.unsent)?;
++            self.unsent.drain(..written);
++            if !self.unsent.is_empty() {
++                return Err(std::io::ErrorKind::WouldBlock.into());
++            }
++        }
++
++        let written = self.write(frame)?;
++        if written == 0 && !frame.is_empty() {
++            return Err(std::io::ErrorKind::WouldBlock.into());
++        }
++        self.unsent.extend_from_slice(&frame[written..]);
++        Ok(())
++    }
++
++    /// Write as much as the socket accepts.
++    fn write(&self, data: &[u8]) -> std::io::Result<usize> {
++        use std::io::{ErrorKind, Write};
++        let mut written = 0;
++        while written < data.len() {
++            match self.inner.socket.get_ref().write(&data[written..]) {
++                Ok(0) => return Err(ErrorKind::WriteZero.into()),
++                Ok(len) => written += len,
++                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
++                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
++                Err(e) => return Err(e),
++            }
++        }
++        Ok(written)
++    }
+ }
+ 
+ /// A collection of sockets that can be waited on concurrently.
+@@ -855,6 +893,7 @@ pub unsafe extern "C" fn rice_sockets_add_tcp(
+                         semaphore_guard: poll_guard,
+                         io_notify_data,
+                     },
++                    unsent: Vec::new(),
+                 });
+                 runnable.run();
+                 true
+@@ -984,7 +1023,7 @@ pub unsafe extern "C" fn rice_sockets_send(
+         let from = *RiceAddress::into_rice_none(mut_override(from));
+         let to = *RiceAddress::into_rice_none(mut_override(to));
+         let data = core::slice::from_raw_parts(data, len);
+-        let inner = sockets.inner.lock().unwrap();
++        let mut inner = sockets.inner.lock().unwrap();
+         let ret = match transport {
+             RiceTransportType::Udp => {
+                 if let Some(udp) = inner.udp_sockets.get(&from) {
+@@ -998,9 +1037,8 @@ pub unsafe extern "C" fn rice_sockets_send(
+                 }
+             }
+             RiceTransportType::Tcp => {
+-                use std::io::Write;
+-                if let Some(tcp) = inner.tcp_sockets.get(&(from, to)) {
+-                    if tcp.inner.socket.get_ref().write_all(data).is_err() {
++                if let Some(tcp) = inner.tcp_sockets.get_mut(&(from, to)) {
++                    if tcp.send(data).is_err() {
+                         RiceError::Failed
+                     } else {
+                         RiceError::Success
+@@ -1597,4 +1635,51 @@ mod tests {
+             rice_sockets_unref(sockets);
+         }
+     }
++    #[test]
++    fn tcp_send_keeps_framing_when_full() {
++        const FRAME_LEN: usize = 1202;
++        unsafe {
++            let sockets = rice_sockets_new();
++            let (tcp, mut peer) = tcp_socket_pair();
++            let from = RiceAddress::new(peer.peer_addr().unwrap());
++            let to = RiceAddress::new(peer.local_addr().unwrap());
++            assert!(rice_sockets_add_tcp(sockets, tcp));
++
++            let mut n_accepted = 0;
++            let mut send = |value: u8| {
++                let mut frame = vec![0x04, 0xb0];
++                frame.resize(FRAME_LEN, value);
++                let ret = rice_sockets_send(
++                    sockets,
++                    RiceTransportType::Tcp,
++                    &from,
++                    &to,
++                    frame.as_ptr(),
++                    frame.len(),
++                );
++                if ret == RiceError::Success {
++                    n_accepted += 1;
++                }
++                ret
++            };
++            while send(1) == RiceError::Success {}
++            assert_eq!(send(2), RiceError::Failed);
++
++            // the peer reads again
++            peer.set_read_timeout(Some(Duration::from_millis(200)))
++                .unwrap();
++            let mut stream = vec![];
++            let _ = peer.read_to_end(&mut stream);
++            assert_eq!(send(3), RiceError::Success);
++            let _ = peer.read_to_end(&mut stream);
++
++            assert_eq!(stream.len(), n_accepted * FRAME_LEN);
++            for frame in stream.chunks(FRAME_LEN) {
++                assert_eq!(frame[..2], [0x04, 0xb0]);
++                assert!(frame[2..].iter().all(|byte| *byte == frame[2]));
++                assert_ne!(frame[2], 2);
++            }
++            rice_sockets_unref(sockets);
++        }
++    }
+ }
+-- 
+2.43.0
+

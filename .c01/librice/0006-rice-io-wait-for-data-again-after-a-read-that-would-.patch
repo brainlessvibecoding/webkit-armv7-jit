@@ -1,0 +1,81 @@
+From f39fb599e40c05e419a92a413b09215d1ee62c0a Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 05:02:53 +0100
+Subject: [PATCH] rice-io: wait for data again after a read that would
+ block
+
+A socket is polled again only after a successful read. When the data of a
+notification had already been read, because it arrived while the application was
+still reading the previous packet, the next read would block and the socket was
+never polled again.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index 024bd64..d2c993e 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -1100,6 +1100,8 @@ pub unsafe extern "C" fn rice_sockets_recv(
+                     break;
+                 }
+                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
++                    // The data of a notification may have been read before it was handled.
++                    udp.readable.semaphore_guard.lock().unwrap().take();
+                     continue;
+                 }
+                 Err(e) => {
+@@ -1133,6 +1135,8 @@ pub unsafe extern "C" fn rice_sockets_recv(
+                     break;
+                 }
+                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
++                    // The data of a notification may have been read before it was handled.
++                    tcp.readable.semaphore_guard.lock().unwrap().take();
+                     continue;
+                 }
+                 Err(e) => {
+@@ -1527,4 +1531,39 @@ mod tests {
+             rice_sockets_unref(sockets);
+         }
+     }
++    #[test]
++    fn notify_after_would_block() {
++        unsafe {
++            let (send, recv) = flume::unbounded::<()>();
++            let sockets = rice_sockets_new_with_io_notify_callback(move || {
++                let _ = send.send(());
++            });
++            let addr = RiceAddress::new("127.0.0.1:0".parse().unwrap());
++            let udp = rice_udp_socket_new(&addr);
++            rice_udp_socket_ref(udp);
++            let udp_addr = (*udp).socket.get_ref().local_addr().unwrap();
++            assert!(rice_sockets_add_udp(sockets, udp));
++
++            let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
++            let timeout = Duration::from_secs(1);
++            for _ in 0..3 {
++                sender.send_to(b"udp", udp_addr).unwrap();
++                recv.recv_timeout(timeout).unwrap();
++
++                // the data was already read when the notification is handled
++                let mut buf = [0; 100];
++                assert_eq!((*udp).socket.get_ref().recv(&mut buf).unwrap(), 3);
++                loop {
++                    let mut io_recv = RiceIoRecv::WouldBlock;
++                    rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut io_recv);
++                    assert!(matches!(io_recv, RiceIoRecv::WouldBlock));
++                    if recv.recv_timeout(Duration::from_millis(100)).is_err() {
++                        break;
++                    }
++                }
++            }
++            rice_udp_socket_unref(udp);
++            rice_sockets_unref(sockets);
++        }
++    }
+ }
+-- 
+2.43.0
+

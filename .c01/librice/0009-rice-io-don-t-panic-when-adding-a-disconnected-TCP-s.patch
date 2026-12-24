@@ -1,0 +1,67 @@
+From 29a86f4753c21eb4f464ed5de24c851bd2a4273f Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 05:02:54 +0100
+Subject: [PATCH] rice-io: don't panic when adding a disconnected TCP
+ socket
+
+The remote address of a socket can't be retrieved anymore when the peer resets
+the connection right after it was accepted. The panic aborts the process, as it
+can't leave an extern "C" function.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index 6a00c35..322e04e 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -826,6 +826,8 @@ pub unsafe extern "C" fn rice_sockets_add_udp(
+ /// Add a `RiceTcpSocket` to this `RiceSockets.
+ ///
+ /// This will cause the TCP socket to produce notifications when it is readable and has data.
++///
++/// Returns `false` if the socket was already added, or is not connected anymore.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn rice_sockets_add_tcp(
+     sockets: *mut RiceSockets,
+@@ -834,11 +836,17 @@ pub unsafe extern "C" fn rice_sockets_add_tcp(
+     unsafe {
+         let sockets = Arc::from_raw(sockets);
+         let tcp = Arc::from_raw(tcp);
++        let (Ok(local_addr), Ok(remote_addr)) = (
++            tcp.socket.get_ref().local_addr(),
++            tcp.socket.get_ref().peer_addr(),
++        ) else {
++            // the peer has already closed the connection
++            core::mem::forget(sockets);
++            return false;
++        };
+         let notify_data = sockets.notify_data.clone();
+         let mut inner = sockets.inner.lock().unwrap();
+ 
+-        let local_addr = tcp.socket.get_ref().local_addr().unwrap();
+-        let remote_addr = tcp.socket.get_ref().peer_addr().unwrap();
+         let entry = inner.tcp_sockets.entry((local_addr, remote_addr));
+         let ret = match entry {
+             std::collections::hash_map::Entry::Occupied(_) => false,
+@@ -1682,4 +1690,15 @@ mod tests {
+             rice_sockets_unref(sockets);
+         }
+     }
++    #[test]
++    fn add_reset_tcp_socket() {
++        unsafe {
++            let sockets = rice_sockets_new();
++            let (tcp, peer) = tcp_socket_pair();
++            reset(peer);
++            thread::sleep(Duration::from_millis(100));
++            assert!(!rice_sockets_add_tcp(sockets, tcp));
++            rice_sockets_unref(sockets);
++        }
++    }
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,64 @@
+From b63bd649bc1864392ca97c45378ab41104672bba Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 05:02:53 +0100
+Subject: [PATCH] rice-io: report a TCP connection as closed after a read
+ error
+
+A reset connection was only logged. The socket was not polled again, so the
+application was never told that it is closed.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-io/src/capi.rs | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/rice-io/src/capi.rs b/rice-io/src/capi.rs
+index d2c993e..9ea0b51 100644
+--- a/rice-io/src/capi.rs
++++ b/rice-io/src/capi.rs
+@@ -1143,6 +1143,13 @@ pub unsafe extern "C" fn rice_sockets_recv(
+                     warn!(
+                         "Failed to receive data for TCP socket {local_addr:?} -> {remote_addr:?}: {e}"
+                     );
++                    tcp.readable.semaphore_guard.lock().unwrap().take();
++                    *ret = RiceIoRecv::Closed(RiceIoClosed {
++                        transport: RiceTransportType::Tcp,
++                        from: mut_override(RiceAddress::new(remote_addr).into_c_full()),
++                        to: mut_override(RiceAddress::new(local_addr).into_c_full()),
++                    });
++                    break;
+                 }
+             }
+         }
+@@ -1566,4 +1573,28 @@ mod tests {
+             rice_sockets_unref(sockets);
+         }
+     }
++    #[test]
++    fn recv_tcp_reset() {
++        unsafe {
++            let (send, recv) = flume::unbounded::<()>();
++            let sockets = rice_sockets_new_with_io_notify_callback(move || {
++                let _ = send.send(());
++            });
++            let (tcp, peer) = tcp_socket_pair();
++            let peer_addr = peer.local_addr().unwrap();
++            assert!(rice_sockets_add_tcp(sockets, tcp));
++            reset(peer);
++            recv.recv_timeout(Duration::from_secs(1)).unwrap();
++
++            let mut buf = [0; 100];
++            let mut io_recv = RiceIoRecv::WouldBlock;
++            rice_sockets_recv(sockets, buf.as_mut_ptr(), buf.len(), &mut io_recv);
++            let RiceIoRecv::Closed(closed) = &io_recv else {
++                unreachable!();
++            };
++            assert_eq!(**closed.from, peer_addr);
++            rice_recv_clear(&mut io_recv);
++            rice_sockets_unref(sockets);
++        }
++    }
+ }
+-- 
+2.43.0
+

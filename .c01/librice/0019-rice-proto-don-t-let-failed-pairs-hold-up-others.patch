@@ -1,0 +1,265 @@
+From f406dfb346aa935705e9d9c9eec54804a9f293d6 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Thu, 24 Dec 2026 18:31:37 +0100
+Subject: [PATCH 19/20] rice-proto: don't let failed pairs hold up others
+
+A nominated check that failed counted as a running nomination, so a list
+with another usable pair was never connected. A failed pair of a TURN
+client that is gone held up all pairs with its foundation, also those of
+other streams.
+
+Report the socket of a closed TURN client for removal when the agent is
+closed, if the socket was in use by a STUN agent until then. Return an
+error in two places that panicked.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-proto/src/component.rs |   2 +-
+ rice-proto/src/conncheck.rs | 155 +++++++++++++++++++++++++++++++++++-
+ 2 files changed, 152 insertions(+), 5 deletions(-)
+
+diff --git a/rice-proto/src/component.rs b/rice-proto/src/component.rs
+index 6ea8ce0..4eea799 100644
+--- a/rice-proto/src/component.rs
++++ b/rice-proto/src/component.rs
+@@ -256,7 +256,7 @@ impl<'a> ComponentMut<'a> {
+             let transmit = turn_client
+                 .send_to(local_transport, remote_addr, data, now)
+                 .map_err(|_| AgentError::ResourceNotFound)?
+-                .unwrap();
++                .ok_or(AgentError::ResourceNotFound)?;
+             trace!(
+                 "sending {} bytes from {} {} through TURN server {} with allocation {local_transport} {local_base_addr} to {remote_addr}",
+                 data_len, transmit.transport, transmit.from, transmit.to,
+diff --git a/rice-proto/src/conncheck.rs b/rice-proto/src/conncheck.rs
+index 10b9727..803b461 100644
+--- a/rice-proto/src/conncheck.rs
++++ b/rice-proto/src/conncheck.rs
+@@ -950,6 +950,10 @@ impl ConnCheckList {
+         self.valid.retain(|&id| !is_failed(&self.pairs, id));
+         if self.state != CheckListState::Completed {
+             self.check_for_failure();
++            // The lost pair may have been the one that is being nominated.
++            if self.controlling && self.state == CheckListState::Running {
++                self.try_nominate();
++            }
+             return;
+         }
+ 
+@@ -1326,7 +1330,9 @@ impl ConnCheckList {
+         for check in self
+             .pairs
+             .iter()
+-            .filter(|check| check.pair.foundation() == foundation)
++            .filter(|check| {
++                check.pair.foundation() == foundation && check.state() != CandidatePairState::Failed
++            })
+         {
+             if !self.check_has_turn_permission(check) {
+                 return false;
+@@ -1955,7 +1961,11 @@ impl ConnCheckList {
+             .component_ids
+             .iter()
+             .map(|(component_id, _state)| {
+-                let nominated = self.pairs.iter().find(|check| check.nominate());
++                let nominated = self.pairs.iter().find(|check| {
++                    check.nominate()
++                        && check.state() != CandidatePairState::Failed
++                        && check.pair.local.component_id == *component_id
++                });
+                 nominated.or({
+                     let mut valid: Vec<_> = self
+                         .valid
+@@ -2219,6 +2229,7 @@ impl ConnCheckListSetBuilder {
+             pending_messages: Default::default(),
+             pending_transmits: Default::default(),
+             pending_remove_sockets: Default::default(),
++            unused_sockets: Default::default(),
+             completed: false,
+             closed: false,
+             timing_advance: self.timing_advance,
+@@ -2244,6 +2255,8 @@ pub struct ConnCheckListSet {
+     pending_messages: VecDeque<CheckListSetPendingMessage>,
+     pending_transmits: VecDeque<CheckListSetTransmit>,
+     pending_remove_sockets: VecDeque<CheckListSetSocket>,
++    /// Sockets of closed TURN clients that an agent without a pair may still use.
++    unused_sockets: Vec<CheckListSetSocket>,
+     completed: bool,
+     closed: bool,
+     timing_advance: Duration,
+@@ -3549,6 +3562,11 @@ impl ConnCheckListSet {
+         {
+             return;
+         }
++        self.unused_sockets.retain(|socket| {
++            socket.transport != transport
++                || socket.local_addr != local_addr
++                || (transport == TransportType::Tcp && Some(socket.remote_addr) != remote_addr)
++        });
+         match transport {
+             TransportType::Udp => {
+                 self.pending_remove_sockets.push_back(CheckListSetSocket {
+@@ -3838,7 +3856,15 @@ impl ConnCheckListSet {
+                             )
+                         });
+                         checklist = &mut self.checklists[self.checklist_i];
+-                        if !in_use {
++                        if in_use {
++                            self.unused_sockets.push(CheckListSetSocket {
++                                checklist_id,
++                                component_id: 1,
++                                transport,
++                                local_addr: client.local_addr(),
++                                remote_addr: client.remote_addr(),
++                            });
++                        } else {
+                             return CheckListSetPollRet::RemoveSocket {
+                                 checklist_id,
+                                 // FIXME; hardcoded component id
+@@ -4322,7 +4348,8 @@ impl ConnCheckListSet {
+                 && a.local_addr() == from
+                 && a.remote_addr() == Some(to)
+         }) {
+-            panic!("Adding an agent with the same 5-tuple multiple times is not supported");
++            warn!("there is an agent with the same 5-tuple already");
++            return;
+         }
+ 
+         for check in checklist.pairs.iter_mut() {
+@@ -4440,6 +4467,14 @@ impl ConnCheckListSet {
+             }
+             checklist.close();
+         }
++        for socket in core::mem::take(&mut self.unused_sockets) {
++            // A TURN client that is being deleted removes it.
++            if !self.checklists.iter().any(|checklist| {
++                checklist.uses_socket(socket.transport, socket.local_addr, socket.remote_addr)
++            }) {
++                self.pending_remove_sockets.push_back(socket);
++            }
++        }
+         self.closed = true;
+     }
+ }
+@@ -7521,6 +7556,118 @@ mod tests {
+         assert_turn_lost(&mut state, now);
+     }
+ 
++    #[test]
++    fn turn_tcp_closed_while_nominating() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
++        for succeeds_first in [true, false] {
++            let (mut state, turn_server, now) = turn_start_udp(TransportType::Tcp);
++            let host = Candidate::builder(
++                1,
++                CandidateType::Host,
++                TransportType::Udp,
++                "9",
++                "127.0.0.1:4001".parse().unwrap(),
++            )
++            .priority(100)
++            .build();
++            state.local_list().add_local_candidate(host.clone());
++            let host_pair = CandidatePair::new(host, state.remote.candidate.clone());
++            let mut response = send_next_check_and_response(&state.local.peer, &state.remote)
++                .turn_server(turn_server);
++            response.perform(&mut state.local.checklist_set, now);
++            let relayed_pair = CandidatePair::new(
++                state.local.peer.candidate.clone(),
++                state.remote.candidate.clone(),
++            );
++            assert!(state
++                .local_list()
++                .matching_check(&relayed_pair, Nominate::True)
++                .is_some());
++
++            let succeed = |list: &mut ConnCheckList| {
++                let idx = list
++                    .matching_check_idx(&host_pair, Nominate::False)
++                    .unwrap();
++                list.pairs[idx].set_state(CandidatePairState::Succeeded);
++                let id = list.pairs[idx].conncheck_id;
++                list.valid.push(id);
++            };
++            if succeeds_first {
++                succeed(state.local_list());
++            }
++            state
++                .local
++                .checklist_set
++                .tcp_closed(local_addr, turn_addr, now);
++            if !succeeds_first {
++                succeed(state.local_list());
++                state.local_list().try_nominate();
++            }
++            assert_eq!(state.local_list().state(), CheckListState::Running);
++            let check = state
++                .local_list()
++                .matching_check(&host_pair, Nominate::True)
++                .unwrap();
++            assert_eq!(check.state(), CandidatePairState::Waiting);
++        }
++    }
++
++    #[test]
++    fn turn_tcp_closed_foundation() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let turn_addr = "127.0.0.1:3478".parse::<SocketAddr>().unwrap();
++        let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Tcp);
++        let foundations = state.local_list().foundations();
++        assert!(!foundations.is_empty());
++        state
++            .local
++            .checklist_set
++            .tcp_closed(local_addr, turn_addr, now);
++        // the lost pairs don't hold up the pairs of other streams
++        for foundation in foundations {
++            assert!(state
++                .local_list()
++                .foundation_not_waiting_in_progress(&foundation));
++        }
++    }
++
++    #[test]
++    fn turn_closed_on_socket_of_agent() {
++        let _log = crate::tests::test_init_log();
++        let local_addr = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
++        let (mut state, _turn_server, now) = turn_connect_udp(TransportType::Udp);
++        // what a host candidate leaves when its pairs are pruned
++        state.local_list().add_agent_for_5tuple(
++            TransportType::Udp,
++            local_addr,
++            "127.0.0.1:2".parse().unwrap(),
++            None,
++        );
++        let id = state.local_list().turn_clients[0].id;
++        state.local_list().turn_client_closed(id);
++        let mut removed = 0;
++        for i in 0..20 {
++            if i == 10 {
++                assert_eq!(removed, 0);
++                state.local.checklist_set.close(now);
++            }
++            if let CheckListSetPollRet::RemoveSocket {
++                transport,
++                local_addr: from,
++                ..
++            } = state.local.checklist_set.poll(now)
++            {
++                assert_eq!((transport, from), (TransportType::Udp, local_addr));
++                removed += 1;
++            }
++        }
++        assert_eq!(removed, 1);
++        assert_closed(&mut state, now);
++    }
++
+     #[test]
+     fn turn_permission_lost() {
+         let _log = crate::tests::test_init_log();
+-- 
+2.43.0
+
