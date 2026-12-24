@@ -300,6 +300,19 @@ WorkerDedicatedRunLoop::RunInModeResult WorkerDedicatedRunLoop::runInMode(Worker
     }
 #endif
 
+#if USE(GLIB)
+    // The timers of the garbage collector are sources of the main context, which nobody runs while this thread waits.
+    if (mainContext && g_main_context_acquire(mainContext)) {
+        int priority;
+        g_main_context_prepare(mainContext, &priority);
+        int timeoutInMilliseconds = -1;
+        g_main_context_query(mainContext, priority, &timeoutInMilliseconds, nullptr, 0);
+        g_main_context_release(mainContext);
+        if (timeoutInMilliseconds >= 0)
+            timeoutDelay = Seconds::fromMilliseconds(timeoutInMilliseconds);
+    }
+#endif
+
     if (predicate.isDefaultMode() && m_sharedTimer->isActive())
         timeoutDelay = std::min(timeoutDelay, m_sharedTimer->fireTimeDelay());
 
@@ -328,6 +341,11 @@ WorkerDedicatedRunLoop::RunInModeResult WorkerDedicatedRunLoop::runInMode(Worker
         break;
 
     case MessageQueueTimeout:
+#if USE(GLIB)
+        // The wait can also have been for a source of the main context.
+        if (!m_sharedTimer->isActive() || m_sharedTimer->fireTimeDelay() > 0_s)
+            break;
+#endif
         if (!context->isClosing() && !isBeingDebugged()) {
             runInModeResult.firedSharedTimer = true;
             m_sharedTimer->fire();
