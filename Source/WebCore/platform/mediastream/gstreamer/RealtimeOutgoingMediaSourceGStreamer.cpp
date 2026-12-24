@@ -98,6 +98,13 @@ void RealtimeOutgoingMediaSourceGStreamer::initialize()
     gst_element_link(m_rtpFunnel.get(), m_rtpCapsfilter.get());
 
     auto srcPad = adoptGRef(gst_element_get_static_pad(m_rtpCapsfilter.get(), "src"));
+
+    // The EOS of a stopped source must not reach webrtcbin. Its RTP session would say goodbye for all the medias of the
+    // bundle, and they would not be sent anymore.
+    gst_pad_add_probe(srcPad.get(), GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, [](GstPad*, GstPadProbeInfo* info, gpointer) -> GstPadProbeReturn {
+        return GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_EOS ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
+    }, nullptr, nullptr);
+
     gst_element_add_pad(m_bin.get(), gst_ghost_pad_new("src", srcPad.get()));
 }
 
