@@ -36,7 +36,6 @@
 #include "VideoTrackPrivateMediaStream.h"
 #include <wtf/CheckedRef.h>
 #include <wtf/HashMap.h>
-#include <wtf/MonotonicTime.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/glib/GMallocString.h>
 
@@ -544,15 +543,8 @@ public:
         if (!m_track)
             return;
 
-        // The sound starts with the picture, but the peer may have its camera off.
-        static constexpr auto maximumVideoDelay = 1_s;
-        if (m_videoTrackState->hasVideoTrack.load() && !m_videoTrackState->firstVideoSampleSeen.load()) {
-            auto now = MonotonicTime::now();
-            if (!m_firstAudioSampleTime)
-                m_firstAudioSampleTime = now;
-            if (now - *m_firstAudioSampleTime < maximumVideoDelay)
-                return;
-        }
+        if (m_videoTrackState->hasVideoTrack.load() && !m_videoTrackState->firstVideoSampleSeen.load())
+            return;
 
         const auto& data = static_cast<const GStreamerAudioData&>(audioData);
         if (m_track->enabled()) {
@@ -882,7 +874,6 @@ private:
     RefPtr<MediaStreamTrackPrivate> m_track;
     RefPtr<RealtimeMediaSource> m_trackSource;
     GRefPtr<GstElement> m_src;
-    std::optional<MonotonicTime> m_firstAudioSampleTime;
     bool m_hasPushedInitialTags { false };
     bool m_hasPushedInitialSample { false };
     bool m_enoughData { false };
