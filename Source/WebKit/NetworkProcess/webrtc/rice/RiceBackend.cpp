@@ -293,7 +293,7 @@ void RiceBackend::finalizeStream(unsigned streamId)
 
         auto riceSockets = getSocketsForStream(streamId);
         for (auto& udpAddress : addresses)
-            rice_sockets_remove_udp(riceSockets.get(), udpAddress.get());
+            [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_udp(riceSockets.get(), udpAddress.get()));
 
         return true;
     });
@@ -307,7 +307,7 @@ void RiceBackend::finalizeStream(unsigned streamId)
         for (auto& [localAddressString, remoteAddressString] : addresses) {
             GUniquePtr<RiceAddress> localAddress(riceAddressFromString(localAddressString));
             GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(remoteAddressString));
-            rice_sockets_remove_tcp(riceSockets.get(), localAddress.get(), remoteAddress.get());
+            [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(riceSockets.get(), localAddress.get(), remoteAddress.get()));
         }
         return true;
     });
@@ -337,10 +337,11 @@ bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
             notifyIncomingData(streamId, protocol, WTF::move(from), WTF::move(to), WTF::move(*handle));
         break;
     }
-    case RICE_IO_RECV_CLOSED:
+    case RICE_IO_RECV_CLOSED: {
         // Only this TCP connection was closed by its peer, the other sockets of the stream are still in use.
-        rice_sockets_remove_tcp(sockets, recv.closed.to, recv.closed.from);
+        [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(sockets, recv.closed.to, recv.closed.from));
         break;
+    }
     }
     rice_recv_clear(&recv);
     return true;
@@ -351,7 +352,8 @@ GRefPtr<RiceTcpListener> RiceBackend::listenForTcpConnections(unsigned streamId,
     auto recvData = createRecvSourceData();
     recvData->backend = this;
     recvData->streamId = streamId;
-    auto listener = adoptGRef(rice_tcp_listen(address, [](RiceTcpSocket* socket, void* userData) {
+    auto listener = adoptGRef(rice_tcp_listen(address, [](RiceTcpSocket* rawSocket, void* userData) {
+        auto socket = adoptGRef(rawSocket);
         auto recvData = reinterpret_cast<RecvSourceData*>(userData);
         RefPtr backend = recvData->backend.get();
         if (!backend)
@@ -361,7 +363,7 @@ GRefPtr<RiceTcpListener> RiceBackend::listenForTcpConnections(unsigned streamId,
         if (!sockets)
             return;
 
-        rice_sockets_add_tcp(sockets.get(), socket);
+        rice_sockets_add_tcp(sockets.get(), socket.leakRef());
         backend->configureSockets();
     }, recvData, reinterpret_cast<RiceIoDestroy>(destroyRecvSourceData)));
 
@@ -519,7 +521,8 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
     data->from = from;
     data->to = to;
 
-    rice_tcp_connect(remoteAddress.get(), [](auto socket, void* userData) {
+    rice_tcp_connect(remoteAddress.get(), [](RiceTcpSocket* rawSocket, void* userData) {
+        auto socket = adoptGRef(rawSocket);
         GUniquePtr<SocketAllocationData> data(reinterpret_cast<SocketAllocationData*>(userData));
         if (!socket)
             return;
@@ -532,7 +535,7 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
         if (!sockets)
             return;
 
-        GUniquePtr<RiceAddress> localAddress(rice_tcp_socket_local_addr(socket));
+        GUniquePtr<RiceAddress> localAddress(rice_tcp_socket_local_addr(socket.get()));
         auto localAddressString = riceAddressToString(localAddress.get());
 
         auto tcpAddresses = backend->m_tcpAddresses.ensure(data->streamId, [] {
@@ -540,7 +543,7 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
         });
         tcpAddresses.iterator->value.append({ localAddressString, data->to });
 
-        rice_sockets_add_tcp(sockets.get(), socket);
+        rice_sockets_add_tcp(sockets.get(), socket.leakRef());
         backend->configureSockets();
 
         callOnMainRunLoopAndWait([&, address = WTF::move(localAddressString)] mutable {
@@ -565,7 +568,7 @@ void RiceBackend::removeSocket(unsigned streamId, unsigned componentId, WebCore:
     if (!sockets)
         return;
 
-    rice_sockets_remove_tcp(sockets.get(), localAddress.get(), remoteAddress.get());
+    [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(sockets.get(), localAddress.get(), remoteAddress.get()));
     m_tcpAddresses.removeIf([&](auto& item) -> bool {
         auto& [key, addresses] = item;
         if (key != streamId)
