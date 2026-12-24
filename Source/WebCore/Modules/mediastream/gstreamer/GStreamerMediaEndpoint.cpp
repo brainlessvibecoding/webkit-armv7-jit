@@ -1355,15 +1355,20 @@ void GStreamerMediaEndpoint::removeTrack(GStreamerRtpSenderBackend& sender)
 {
     GST_DEBUG_OBJECT(m_pipeline.get(), "Removing track");
     discardUnlinkedSource(sender);
+    bool isDirectionChanged = false;
     if (auto transceiver = transceiverBackendFromSender(sender)) {
         auto direction = transceiver->direction();
+        isDirectionChanged = direction == RTCRtpTransceiverDirection::Sendrecv || direction == RTCRtpTransceiverDirection::Sendonly;
         if (direction == RTCRtpTransceiverDirection::Sendrecv)
             transceiver->setDirection(RTCRtpTransceiverDirection::Recvonly);
         else if (direction == RTCRtpTransceiverDirection::Sendonly)
             transceiver->setDirection(RTCRtpTransceiverDirection::Inactive);
     }
     sender.stopSource();
-    onNegotiationNeeded();
+
+    // webrtcbin signals that a negotiation is needed when a direction changes.
+    if (!isDirectionChanged)
+        onNegotiationNeeded();
 }
 
 bool GStreamerMediaEndpoint::discardUnlinkedSource(GStreamerRtpSenderBackend& sender)
