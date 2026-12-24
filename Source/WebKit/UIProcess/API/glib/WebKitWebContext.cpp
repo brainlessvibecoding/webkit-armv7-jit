@@ -450,6 +450,10 @@ static void webkitWebContextConstructed(GObject* object)
 #else
     configuration->setProcessSwapsOnNavigation(true);
 #endif
+#if ENABLE(2022_GLIB_API)
+    // The sandbox is always enabled, and prewarmed processes are never used with it: don't keep an idle process around.
+    configuration->setIsAutomaticProcessWarmingEnabled(false);
+#endif
     if (priv->memoryPressureSettings) {
         configuration->setMemoryPressureHandlerConfiguration(webkitMemoryPressureSettingsGetMemoryPressureHandlerConfiguration(priv->memoryPressureSettings));
         // Once the settings have been passed to the ProcessPoolConfiguration, we don't need them anymore so we can free them.
