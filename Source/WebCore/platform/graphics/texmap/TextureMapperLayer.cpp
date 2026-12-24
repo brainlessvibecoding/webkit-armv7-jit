@@ -1348,6 +1348,8 @@ void TextureMapperLayer::setSize(const FloatSize& size)
 #if ENABLE(DAMAGE_TRACKING)
     if (m_damagePropagationEnabled && m_state.size != size) {
         m_state.size = size;
+        // An invisible layer keeps its damage until it is shown. What it has is limited to the old size.
+        m_damageInLayerCoordinateSpace = std::nullopt;
         damageWholeLayerIncludingItsRectFromPreviousFrame();
         return;
     }
