@@ -105,9 +105,9 @@ static GstFlowReturn iceTransportHandleSample(WebKitGstIceTransport* self, GstAp
     auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
     auto spanData = bufferData.mutableSpan();
     if (rice_component_send(component.get(), spanData.data(), spanData.size_bytes(), now.nanoseconds(), &transmit) != RICE_ERROR_SUCCESS) {
-        GST_ERROR_OBJECT(self, "Failed to send data");
+        GST_WARNING_OBJECT(self, "Failed to send data, dropping the packet");
         rice_transmit_clear(&transmit);
-        return GST_FLOW_ERROR;
+        return GST_FLOW_OK;
     }
 
     auto from = riceAddressToString(transmit.from);
@@ -115,8 +115,8 @@ static GstFlowReturn iceTransportHandleSample(WebKitGstIceTransport* self, GstAp
     auto protocol = riceTransmitTransportToIceProtocol(transmit);
     auto handle = riceTransmitToSharedMemoryHandle(&transmit);
     if (!handle) [[unlikely]] {
-        GST_ERROR_OBJECT(self, "Failed to create shared memory handle");
-        return GST_FLOW_ERROR;
+        GST_WARNING_OBJECT(self, "Failed to create shared memory handle, dropping the packet");
+        return GST_FLOW_OK;
     }
 
     auto data = WTF::move(*handle);
