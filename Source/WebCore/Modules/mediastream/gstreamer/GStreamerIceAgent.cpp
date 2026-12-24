@@ -934,7 +934,6 @@ void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent* a
 
         if (priv->forceRelay && candidate.gathered.candidate.candidate_type != RICE_CANDIDATE_TYPE_RELAYED) {
             GST_DEBUG_OBJECT(agent, "Ignoring non-relay ICE candidate %s", sdp.utf8());
-            webkitGstWebRTCIceStreamAddLocalGatheredCandidate(stream, candidate.gathered);
             return;
         }
 
