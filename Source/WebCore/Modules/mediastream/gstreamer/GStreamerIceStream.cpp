@@ -564,6 +564,19 @@ static bool setCredentials(WebKitGstIceStream* stream, IceCredentials IceGenerat
                     abandonedStreamIds.append(generations[priv->currentGeneration + 1].riceStreamId);
                     generations.removeAt(priv->currentGeneration + 1);
                 }
+            } else if (side == &IceGeneration::localCredentials && generations.last().gatheringStarted) {
+                // Candidates gathered without these credentials were not given to the peer: gather again.
+                auto generation = createGeneration(agent.get());
+                generation.remoteCredentials = generations.last().remoteCredentials;
+                generation.remoteCandidates = generations.last().remoteCandidates;
+                if (generation.remoteCredentials.isSet()) {
+                    GUniquePtr<RiceCredentials> riceCredentials(rice_credentials_new(generation.remoteCredentials.ufrag.data(), generation.remoteCredentials.pwd.data()));
+                    rice_stream_set_remote_credentials(generation.riceStream.get(), riceCredentials.get());
+                }
+                for (auto& candidate : generation.remoteCandidates)
+                    addRemoteCandidate(generation.riceStream.get(), candidate);
+                abandonedStreamIds.append(generations.last().riceStreamId);
+                generations.last() = WTF::move(generation);
             }
 
             auto& generation = generations.last();
