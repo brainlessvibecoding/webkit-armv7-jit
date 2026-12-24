@@ -170,6 +170,10 @@ GStreamerVideoRTPPacketizer::GStreamerVideoRTPPacketizer(GRefPtr<GstElement>&& e
 
     GST_DEBUG_OBJECT(m_bin.get(), "RTP encoding parameters: %" GST_PTR_FORMAT, m_encodingParameters.get());
 
+    // An encoder which can't follow the source gets the latest frame, instead of one from a growing queue.
+    g_object_set(m_inputQueue.get(), "max-size-buffers", 1, "max-size-bytes", 0, "max-size-time", UINT64_C(0), nullptr);
+    gst_util_set_object_arg(G_OBJECT(m_inputQueue.get()), "leaky", "downstream");
+
     m_videoRate = makeGStreamerElement("videorate"_s);
     // https://gitlab.freedesktop.org/gstreamer/gst-plugins-base/issues/97#note_56575
     g_object_set(m_videoRate.get(), "skip-to-first", TRUE, "drop-only", TRUE, "average-period", UINT64_C(1), nullptr);
