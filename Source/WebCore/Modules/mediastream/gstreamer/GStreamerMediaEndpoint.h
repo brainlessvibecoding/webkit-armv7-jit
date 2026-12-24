@@ -94,6 +94,7 @@ public:
     bool discardUnlinkedSource(GStreamerRtpSenderBackend&);
 
     bool hasSinkPad(GStreamerRtpSenderBackend&) const;
+    GRefPtr<GstPad> sinkPadForSender(GStreamerRtpSenderBackend&) const;
     void recycleTransceiverForSenderTrack(GStreamerRtpSenderBackend&, GStreamerRtpTransceiverBackend&, MediaStreamTrack&, const FixedVector<String>&);
     void createSourceForReplacedTrack(GStreamerRtpSenderBackend&, MediaStreamTrack&);
 

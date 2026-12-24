@@ -1386,7 +1386,7 @@ bool GStreamerMediaEndpoint::discardUnlinkedSource(GStreamerRtpSenderBackend& se
     return true;
 }
 
-bool GStreamerMediaEndpoint::hasSinkPad(GStreamerRtpSenderBackend& sender) const
+GRefPtr<GstPad> GStreamerMediaEndpoint::sinkPadForSender(GStreamerRtpSenderBackend& sender) const
 {
     for (auto pad : GstIteratorAdaptor<GstPad>(gst_element_iterate_sink_pads(m_webrtcBin.get()))) {
         GRefPtr<GstWebRTCRTPTransceiver> transceiver;
@@ -1397,14 +1397,18 @@ bool GStreamerMediaEndpoint::hasSinkPad(GStreamerRtpSenderBackend& sender) const
         GRefPtr<GstWebRTCRTPSender> padSender;
         g_object_get(transceiver.get(), "sender", &padSender.outPtr(), nullptr);
         if (padSender.get() == sender.rtcSender())
-            return true;
+            return pad;
     }
-    return false;
+    return nullptr;
+}
+
+bool GStreamerMediaEndpoint::hasSinkPad(GStreamerRtpSenderBackend& sender) const
+{
+    return !!sinkPadForSender(sender);
 }
 
 void GStreamerMediaEndpoint::recycleTransceiverForSenderTrack(GStreamerRtpSenderBackend& sender, GStreamerRtpTransceiverBackend& transceiverBackend, MediaStreamTrack& track, const FixedVector<String>& mediaStreamIds)
 {
-    ASSERT(!hasSinkPad(sender));
     auto* transceiver = transceiverBackend.rtcTransceiver();
     GST_DEBUG_OBJECT(m_pipeline.get(), "Recycling transceiver %" GST_PTR_FORMAT " for track %s", transceiver, track.id().utf8().data());
 
@@ -1448,17 +1452,38 @@ void GStreamerMediaEndpoint::createSourceForReplacedTrack(GStreamerRtpSenderBack
         return;
 
     auto transceiver = transceiverBackendFromSender(sender);
-    if (!transceiver || hasSinkPad(sender)) {
+    auto sinkPad = sinkPadForSender(sender);
+    if (!transceiver || (sinkPad && gst_pad_is_linked(sinkPad.get()))) {
         GST_WARNING_OBJECT(m_pipeline.get(), "Sender %" GST_PTR_FORMAT " can't get a new source", sender.rtcSender());
         return;
     }
 
     recycleTransceiverForSenderTrack(sender, *transceiver, track, { });
+    // The new source is linked at the next local description.
+    if (!sinkPad)
+        return;
 
-    // The source is linked at the next local description. Ask for one if the peer expects media already.
-    auto direction = transceiver->currentDirection();
-    if (direction == RTCRtpTransceiverDirection::Sendrecv || direction == RTCRtpTransceiverDirection::Sendonly)
-        onNegotiationNeeded();
+    // The local description offers to send already and webrtcbin made the sink pad for it, no negotiation is needed.
+    unsigned mLineIndex;
+    GUniqueOutPtr<GstWebRTCSessionDescription> localDescription;
+    g_object_get(transceiver->rtcTransceiver(), "mlineindex", &mLineIndex, nullptr);
+    g_object_get(m_webrtcBin.get(), "local-description", &localDescription.outPtr(), nullptr);
+    if (!localDescription || mLineIndex >= gst_sdp_message_medias_len(localDescription->sdp))
+        return;
+
+    RefPtr<RealtimeOutgoingMediaSourceGStreamer> source = sender.audioSource();
+    if (!source)
+        source = sender.videoSource();
+    if (!source || !m_unlinkedOutgoingSources.removeFirst(source))
+        return;
+
+    auto allowedCaps = adoptGRef(gst_caps_make_writable(capsFromSDPMedia(gst_sdp_message_get_media(localDescription->sdp, mLineIndex)).leakRef()));
+    auto msid = makeString(source->mediaStreamID(), ' ', track.id());
+    gst_caps_set_simple(allowedCaps.get(), "a-msid", G_TYPE_STRING, msid.utf8().data(), nullptr);
+    source->configure(WTF::move(allowedCaps));
+    source->setSinkPad(WTF::move(sinkPad));
+    source->link();
+    source->start();
 }
 
 void GStreamerMediaEndpoint::doCreateOffer(const RTCOfferOptions& options)
