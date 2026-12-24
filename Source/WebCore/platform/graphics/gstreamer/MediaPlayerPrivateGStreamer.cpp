@@ -2241,6 +2241,12 @@ void MediaPlayerPrivateGStreamer::handleMessage(GstMessage* message)
             eosFlagIsSetInSink = sinkPad && GST_PAD_IS_EOS(sinkPad.get());
         }
 
+        // The flush of a seek unsets the EOS flag in the sinks, but an EOS message already in the bus is still delivered.
+        if (isMediaSource() && m_isSeeking && !eosFlagIsSetInSink) {
+            GST_DEBUG_OBJECT(pipeline(), "EOS received from before the ongoing seek, ignoring it");
+            break;
+        }
+
         MediaTime playbackPosition = GST_CLOCK_TIME_IS_VALID(gstreamerPosition)? MediaTime(gstreamerPosition, GST_SECOND) : MediaTime::zeroTime();
         if (!player->isLooping() && !eosFlagIsSetInSink && duration.isValid()
             && ((m_playbackRate >= 0 && playbackPosition < duration && duration.isFinite())
