@@ -42,6 +42,8 @@ namespace WebCore {
 // The calls block the main thread. The portal answers in a few milliseconds (it took 8 to open a PipeWire remote on a
 // phone), more on a loaded system.
 static const Seconds s_dbusCallTimeout = 1_s;
+// Reading a property is the first call and may have to start the portal.
+static const Seconds s_dbusFirstCallTimeout = 5_s;
 
 static DesktopPortalError desktopPortalError(const GError* error)
 {
@@ -131,7 +133,7 @@ GRefPtr<GVariant> DesktopPortal::getProperty(ASCIILiteral name, GError** error)
 {
     auto propertiesResult = adoptGRef(g_dbus_proxy_call_sync(m_proxy.get(), "org.freedesktop.DBus.Properties.Get",
         g_variant_new("(ss)", m_interfaceName.characters(), name.characters()), G_DBUS_CALL_FLAGS_NONE,
-        s_dbusCallTimeout.millisecondsAs<int>(), nullptr, error));
+        s_dbusFirstCallTimeout.millisecondsAs<int>(), nullptr, error));
     if (propertiesResult) {
         GRefPtr<GVariant> property;
         g_variant_get(propertiesResult.get(), "(v)", &property.outPtr());
