@@ -1341,8 +1341,32 @@ ExceptionOr<RefPtr<GStreamerRtpSenderBackend>> GStreamerMediaEndpoint::addTrack(
 void GStreamerMediaEndpoint::removeTrack(GStreamerRtpSenderBackend& sender)
 {
     GST_DEBUG_OBJECT(m_pipeline.get(), "Removing track");
+    if (discardUnlinkedSource(sender)) {
+        if (auto transceiver = transceiverBackendFromSender(sender)) {
+            auto direction = transceiver->direction();
+            if (direction == RTCRtpTransceiverDirection::Sendrecv)
+                transceiver->setDirection(RTCRtpTransceiverDirection::Recvonly);
+            else if (direction == RTCRtpTransceiverDirection::Sendonly)
+                transceiver->setDirection(RTCRtpTransceiverDirection::Inactive);
+        }
+    }
     sender.stopSource();
     onNegotiationNeeded();
+}
+
+bool GStreamerMediaEndpoint::discardUnlinkedSource(GStreamerRtpSenderBackend& sender)
+{
+    RefPtr<RealtimeOutgoingMediaSourceGStreamer> source = sender.audioSource();
+    if (!source)
+        source = sender.videoSource();
+    if (!source || !m_unlinkedOutgoingSources.removeFirst(source))
+        return false;
+
+    GST_DEBUG_OBJECT(m_pipeline.get(), "Discarding unlinked outgoing source %" GST_PTR_FORMAT, source->bin().get());
+    auto bin = source->bin();
+    gstElementLockAndSetState(bin.get(), GST_STATE_NULL);
+    gst_bin_remove(GST_BIN_CAST(m_pipeline.get()), bin.get());
+    return true;
 }
 
 void GStreamerMediaEndpoint::recycleTransceiverForSenderTrack(GStreamerRtpTransceiverBackend* transceiverBackend, MediaStreamTrack& track, const FixedVector<String>& mediaStreamIds)
