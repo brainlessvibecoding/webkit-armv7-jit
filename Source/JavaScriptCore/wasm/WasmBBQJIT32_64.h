@@ -281,57 +281,76 @@ void BBQJIT::emitModOrDiv(Value& lhs, Location lhsLocation, Value& rhs, Location
 
 #define PREPARE_FOR_SHIFT
 
+// The moves come from emitShuffle(), which has split the two-register values that are not constants into words. So a
+// source is never a register pair, while the destination of a constant can be one.
 template<size_t N, typename OverflowHandler>
 void BBQJIT::emitShuffleMove(Vector<Value, N, OverflowHandler>& srcVector, Vector<Location, N, OverflowHandler>& dstVector, Vector<ShuffleStatus, N, OverflowHandler>& statusVector, unsigned index)
 {
-    Location srcLocation = locationOf(srcVector[index]);
     Location dst = dstVector[index];
-    if (srcLocation == dst)
+    if (locationOf(srcVector[index]) == dst)
         return; // Easily eliminate redundant moves here.
+
+    auto sizeInMemory = [](TypeKind type) -> int32_t {
+        switch (type) {
+        case TypeKind::I32:
+        case TypeKind::F32:
+            return 4;
+        case TypeKind::V128:
+            return 16;
+        default:
+            return 8;
+        }
+    };
+
+    // This check should handle constants too - constants always have location None, and no
+    // dst should ever be a constant. But we assume that's asserted in the caller.
+    auto aliasesDst = [&](const Value& value) -> bool {
+        Location location = locationOf(value);
+        ASSERT(!location.isGPR2());
+        if (location.isGPR() && dst.isGPR2())
+            return location.asGPR() == dst.asGPRhi() || location.asGPR() == dst.asGPRlo();
+        if ((location.isStack() && dst.isStack()) || (location.isStackArgument() && dst.isStackArgument())) {
+            int32_t offset = location.asAddress().offset;
+            int32_t dstOffset = dst.asAddress().offset;
+            return offset < dstOffset + sizeInMemory(srcVector[index].type()) && dstOffset < offset + sizeInMemory(value.type());
+        }
+        return location == dst;
+    };
+
+    // A scratch register can hold a value of another cycle, or a source the caller has put there, like the constant
+    // operand of emitModOrDiv().
+    auto isPendingSource = [&](Location scratch) -> bool {
+        for (unsigned i = 0; i < srcVector.size(); ++i) {
+            if (statusVector[i] != ShuffleStatus::Moved && locationOf(srcVector[i]) == scratch)
+                return true;
+        }
+        return false;
+    };
 
     statusVector[index] = ShuffleStatus::BeingMoved;
     for (unsigned i = 0; i < srcVector.size(); i ++) {
-        // A register pair can share a register with its own destination, which emitMove() handles. Taking that for
-        // a cycle would move the value through the scratch registers, where another source can be pinned, like the
-        // constant operand of emitModOrDiv().
-        if (i == index)
+        if (i == index || !aliasesDst(srcVector[i]))
             continue;
-        // This check should handle constants too - constants always have location None, and no
-        // dst should ever be a constant. But we assume that's asserted in the caller.
-        auto aliasesDst = [&] (Location loc) -> bool {
-            if (loc.isGPR()) {
-                if (dst.isGPR2())
-                    return loc.asGPR() == dst.asGPRhi() || loc.asGPR() == dst.asGPRlo();
-            } else if (loc.isGPR2()) {
-                if (dst.isGPR())
-                    return loc.asGPRhi() == dst.asGPR() || loc.asGPRlo() == dst.asGPR();
-                if (dst.isGPR2()) {
-                    return loc.asGPRhi() == dst.asGPRhi() || loc.asGPRhi() == dst.asGPRlo()
-                        || loc.asGPRlo() == dst.asGPRhi() || loc.asGPRlo() == dst.asGPRlo();
-                }
+        switch (statusVector[i]) {
+        case ShuffleStatus::ToMove:
+            emitShuffleMove(srcVector, dstVector, statusVector, i);
+            break;
+        case ShuffleStatus::BeingMoved: {
+            Location temp;
+            if (srcVector[i].isFloat())
+                temp = Location::fromFPR(wasmScratchFPR);
+            else {
+                temp = Location::fromGPR(wasmScratchGPR);
+                if (isPendingSource(temp))
+                    temp = Location::fromGPR(wasmScratchGPR2);
             }
-            return loc == dst;
-        };
-        if (aliasesDst(locationOf(srcVector[i]))) {
-            switch (statusVector[i]) {
-            case ShuffleStatus::ToMove:
-                emitShuffleMove(srcVector, dstVector, statusVector, i);
-                break;
-            case ShuffleStatus::BeingMoved: {
-                Location temp;
-                if (srcVector[i].isFloat())
-                    temp = Location::fromFPR(wasmScratchFPR);
-                else if (typeNeedsGPR2(srcVector[i].type()))
-                    temp = Location::fromGPR2(wasmScratchGPR2, wasmScratchGPR);
-                else
-                    temp = Location::fromGPR(wasmScratchGPR);
-                emitMove(srcVector[i], temp);
-                srcVector[i] = Value::pinned(srcVector[i].type(), temp);
-                break;
-            }
-            case ShuffleStatus::Moved:
-                break;
-            }
+            RELEASE_ASSERT(!isPendingSource(temp));
+            emitMove(srcVector[i], temp);
+            srcVector[i] = Value::pinned(srcVector[i].type(), temp);
+            break;
+        }
+        case ShuffleStatus::Moved:
+            break;
         }
     }
     emitMove(srcVector[index], dst);

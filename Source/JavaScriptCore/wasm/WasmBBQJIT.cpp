@@ -5471,11 +5471,50 @@ void BBQJIT::emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Lo
 
     // For multi-value return, a parallel move might be necessary. This is comparatively complex
     // and slow, so we limit it to this slow path.
+#if USE(JSVALUE32_64)
+    // The words of a register pair can be in two different cycles, or both in one. Move every word on its own: then a
+    // location is the destination of one move at most, and a cycle needs one scratch register.
+    auto wordOf = [](Location location, unsigned word) -> Location {
+        int32_t offset = word * sizeof(uint32_t);
+        if (location.isGPR2())
+            return Location::fromGPR(word ? location.asGPRhi() : location.asGPRlo());
+        if (location.isStackArgument())
+            return Location::fromStackArgument(location.asStackArgumentOffset() + offset);
+        RELEASE_ASSERT(location.isStack());
+        return Location::fromStack(location.asStackOffset() + offset);
+    };
+
+    Vector<Value, 2 * N, OverflowHandler> srcWords;
+    Vector<Location, 2 * N, OverflowHandler> dstWords;
+    for (unsigned i = 0; i < srcVector.size(); ++i) {
+        Value src = srcVector[i];
+        Location srcLocation = locationOf(src);
+        Location dst = dstVector[i];
+        bool isMemoryToMemory = srcLocation.isMemory() && dst.isMemory() && src.type() != TypeKind::V128;
+        if (src.isConst() || (!typeNeedsGPR2(src.type()) && !isMemoryToMemory)) {
+            srcWords.append(src);
+            dstWords.append(dst);
+            continue;
+        }
+        unsigned words = src.type() == TypeKind::I32 || src.type() == TypeKind::F32 ? 1 : 2;
+        for (unsigned word = 0; word < words; ++word) {
+            srcWords.append(Value::pinned(TypeKind::I32, words == 1 ? srcLocation : wordOf(srcLocation, word)));
+            dstWords.append(words == 1 ? dst : wordOf(dst, word));
+        }
+    }
+
+    Vector<ShuffleStatus, 2 * N, OverflowHandler> wordStatus(srcWords.size(), ShuffleStatus::ToMove);
+    for (unsigned i = 0; i < srcWords.size(); ++i) {
+        if (wordStatus[i] == ShuffleStatus::ToMove)
+            emitShuffleMove(srcWords, dstWords, wordStatus, i);
+    }
+#else
     Vector<ShuffleStatus, N, OverflowHandler> statusVector(srcVector.size(), ShuffleStatus::ToMove);
     for (unsigned i = 0; i < srcVector.size(); i ++) {
         if (statusVector[i] == ShuffleStatus::ToMove)
             emitShuffleMove(srcVector, dstVector, statusVector, i);
     }
+#endif
 }
 
 ControlData& BBQJIT::currentControlData()
