@@ -43,26 +43,51 @@ namespace WebCore {
 // phone), more on a loaded system.
 static const Seconds s_dbusCallTimeout = 1_s;
 
-static GRefPtr<GDBusProxy> createDBusProxy(ASCIILiteral interfaceName)
+static DesktopPortalError desktopPortalError(const GError* error)
+{
+    if (!error || error->domain != G_DBUS_ERROR)
+        return DesktopPortalError::Failed;
+
+    switch (error->code) {
+    case G_DBUS_ERROR_SERVICE_UNKNOWN:
+    case G_DBUS_ERROR_NAME_HAS_NO_OWNER:
+    case G_DBUS_ERROR_UNKNOWN_OBJECT:
+    case G_DBUS_ERROR_UNKNOWN_INTERFACE:
+    case G_DBUS_ERROR_UNKNOWN_PROPERTY:
+    // GDBus services answer this when the object does not have the interface.
+    case G_DBUS_ERROR_INVALID_ARGS:
+        return DesktopPortalError::NotAvailable;
+    default:
+        return DesktopPortalError::Failed;
+    }
+}
+
+static Expected<GRefPtr<GDBusProxy>, DesktopPortalError> createDBusProxy(ASCIILiteral interfaceName)
 {
     GUniqueOutPtr<GError> error;
-    auto proxy = adoptGRef(g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SESSION,
+    auto connection = adoptGRef(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error.outPtr()));
+    if (!connection) {
+        gst_printerrln("Unable to connect to the session bus: %s", error->message);
+        return makeUnexpected(DesktopPortalError::NotAvailable);
+    }
+
+    auto proxy = adoptGRef(g_dbus_proxy_new_sync(connection.get(),
         static_cast<GDBusProxyFlags>(G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS | G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES), nullptr,
         "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", interfaceName.characters(), nullptr, &error.outPtr()));
-    if (error) {
+    if (!proxy) {
         gst_printerrln("Unable to connect to the Deskop portal: %s", error->message);
-        return nullptr;
+        return makeUnexpected(desktopPortalError(error.get()));
     }
     return proxy;
 }
 
-RefPtr<DesktopPortalCamera> DesktopPortalCamera::create()
+Expected<Ref<DesktopPortalCamera>, DesktopPortalError> DesktopPortalCamera::create()
 {
     auto interfaceName = "org.freedesktop.portal.Camera"_s;
     auto proxy = createDBusProxy(interfaceName);
     if (!proxy)
-        return nullptr;
-    return adoptRef(*new DesktopPortalCamera(interfaceName, WTF::move(proxy)));
+        return makeUnexpected(proxy.error());
+    return adoptRef(*new DesktopPortalCamera(interfaceName, WTF::move(*proxy)));
 }
 
 DesktopPortalCamera::DesktopPortalCamera(ASCIILiteral interfaceName, GRefPtr<GDBusProxy>&& proxy)
@@ -76,7 +101,7 @@ RefPtr<DesktopPortalScreenCast> DesktopPortalScreenCast::create()
     auto proxy = createDBusProxy(interfaceName);
     if (!proxy)
         return nullptr;
-    return adoptRef(*new DesktopPortalScreenCast(interfaceName, WTF::move(proxy)));
+    return adoptRef(*new DesktopPortalScreenCast(interfaceName, WTF::move(*proxy)));
 }
 
 DesktopPortalScreenCast::DesktopPortalScreenCast(ASCIILiteral interfaceName, GRefPtr<GDBusProxy>&& proxy)
@@ -102,11 +127,11 @@ DesktopPortal::~DesktopPortal()
         m_currentResponseCallback(nullptr);
 }
 
-GRefPtr<GVariant> DesktopPortal::getProperty(ASCIILiteral name)
+GRefPtr<GVariant> DesktopPortal::getProperty(ASCIILiteral name, GError** error)
 {
     auto propertiesResult = adoptGRef(g_dbus_proxy_call_sync(m_proxy.get(), "org.freedesktop.DBus.Properties.Get",
         g_variant_new("(ss)", m_interfaceName.characters(), name.characters()), G_DBUS_CALL_FLAGS_NONE,
-        s_dbusCallTimeout.millisecondsAs<int>(), nullptr, nullptr));
+        s_dbusCallTimeout.millisecondsAs<int>(), nullptr, error));
     if (propertiesResult) {
         GRefPtr<GVariant> property;
         g_variant_get(propertiesResult.get(), "(v)", &property.outPtr());
@@ -142,11 +167,12 @@ void DesktopPortal::notifyResponse(GVariant* parameters)
         g_dbus_connection_signal_unsubscribe(g_dbus_proxy_get_connection(m_proxy.get()), signalId);
 }
 
-bool DesktopPortalCamera::isCameraPresent()
+Expected<bool, DesktopPortalError> DesktopPortalCamera::isCameraPresent()
 {
-    auto isCameraPresent = getProperty("IsCameraPresent"_s);
+    GUniqueOutPtr<GError> error;
+    auto isCameraPresent = getProperty("IsCameraPresent"_s, &error.outPtr());
     if (!isCameraPresent)
-        return false;
+        return makeUnexpected(desktopPortalError(error.get()));
 
     return g_variant_get_boolean(isCameraPresent.get());
 }

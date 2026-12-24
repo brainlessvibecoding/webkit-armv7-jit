@@ -105,10 +105,23 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
     }
 
     m_isCameraAccessAllowed = false;
-    m_portal = DesktopPortalCamera::create();
 
     GST_DEBUG("Checking with Camera portal");
-    if (!m_portal || !m_portal->isCameraPresent()) {
+    auto isCameraPresent = [&] -> Expected<bool, DesktopPortalError> {
+        auto portal = DesktopPortalCamera::create();
+        if (!portal)
+            return makeUnexpected(portal.error());
+        m_portal = WTF::move(*portal);
+        return m_portal->isCameraPresent();
+    }();
+
+    if (!isCameraPresent && isCameraPresent.error() == DesktopPortalError::Failed) {
+        GST_WARNING("The Camera portal gave no answer, not listing any camera");
+        notifyDevicesComputed();
+        return;
+    }
+
+    if (!isCameraPresent.value_or(false)) {
         // Device monitors leave the PipeWire device provider out once registerWebKitGStreamerElements() has taken its
         // rank away, and the cameras PipeWire takes from libcamera often have no other provider: list the cameras of
         // the default PipeWire remote here.

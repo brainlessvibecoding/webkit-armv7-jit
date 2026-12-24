@@ -24,6 +24,7 @@
 #include "PipeWireNodeData.h"
 #include <gio/gio.h>
 #include <wtf/CompletionHandler.h>
+#include <wtf/Expected.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/RefCounted.h>
@@ -34,13 +35,18 @@
 
 namespace WebCore {
 
+enum class DesktopPortalError : bool {
+    NotAvailable,
+    Failed
+};
+
 class DesktopPortal : public RefCounted<DesktopPortal> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DesktopPortal);
 public:
     DesktopPortal(ASCIILiteral, GRefPtr<GDBusProxy>&&);
     virtual ~DesktopPortal();
 
-    GRefPtr<GVariant> getProperty(ASCIILiteral name);
+    GRefPtr<GVariant> getProperty(ASCIILiteral name, GError** = nullptr);
 
     using ResponseCallback = CompletionHandler<void(GVariant*)>;
     void waitResponseSignal(CStringView objectPath, ResponseCallback&& = [](auto*) { });
@@ -58,9 +64,9 @@ protected:
 class DesktopPortalCamera : public DesktopPortal {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DesktopPortalCamera);
 public:
-    static RefPtr<DesktopPortalCamera> create();
+    static Expected<Ref<DesktopPortalCamera>, DesktopPortalError> create();
 
-    bool isCameraPresent();
+    Expected<bool, DesktopPortalError> isCameraPresent();
     void accessCamera(Function<void(std::optional<int>)>&&);
 
 private:
