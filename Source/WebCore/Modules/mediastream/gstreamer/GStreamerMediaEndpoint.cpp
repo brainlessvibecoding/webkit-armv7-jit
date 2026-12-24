@@ -1022,7 +1022,7 @@ void GStreamerMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
         // The initial description we pass to webrtcbin might actually be invalid or empty SDP, so
         // what we would get in return is an empty SDP message, without media line. When this
         // happens, restore previous state on RTCPeerConnection.
-        if (descriptions && !gst_sdp_message_medias_len(&message)) {
+        if (!initialSDP.isEmpty() && descriptions && !gst_sdp_message_medias_len(&message)) {
             if (!descriptions->pendingRemoteDescriptionSdp.isEmpty())
                 descriptions->pendingRemoteDescriptionSdp = initialSDP;
             else if (!descriptions->currentRemoteDescriptionSdp.isEmpty())
@@ -1091,7 +1091,14 @@ void GStreamerMediaEndpoint::setDescription(const RTCSessionDescription* descrip
     GUniqueOutPtr<GstSDPMessage> message;
     auto sdpType = RTCSdpType::Offer;
 
-    if (description) {
+    if (description && description->type() == RTCSdpType::Rollback) {
+        // A rollback has no SDP.
+        sdpType = RTCSdpType::Rollback;
+        if (gst_sdp_message_new(&message.outPtr()) != GST_SDP_OK) {
+            failureCallback(nullptr);
+            return;
+        }
+    } else if (description) {
         if (description->sdp().isEmpty()) {
             failureCallback(nullptr);
             return;
