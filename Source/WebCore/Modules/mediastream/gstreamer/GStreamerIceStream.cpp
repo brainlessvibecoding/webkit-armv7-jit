@@ -295,7 +295,10 @@ void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream* str
     RiceTransportType transport = fromRTCIceProtocol(protocol);
     auto riceFrom = riceAddressFromString(from);
     auto riceTo = riceAddressFromString(to);
-    auto riceSocket = riceAddressFromString(socket);
+    // Without a socket address librice handles the allocation as failed.
+    GUniquePtr<RiceAddress> riceSocket;
+    if (!socket.isEmpty())
+        riceSocket = riceAddressFromString(socket);
     auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
     rice_stream_handle_allocated_socket(stream->priv->riceStream.get(), componentId, transport, riceFrom.get(), riceTo.get(), riceSocket.release(), now.nanoseconds());
 }

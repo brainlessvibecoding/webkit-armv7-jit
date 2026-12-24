@@ -529,9 +529,6 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
     rice_tcp_connect(remoteAddress.get(), [](RiceTcpSocket* rawSocket, void* userData) {
         auto socket = adoptGRef(rawSocket);
         GUniquePtr<SocketAllocationData> data(reinterpret_cast<SocketAllocationData*>(userData));
-        if (!socket)
-            return;
-
         RefPtr backend = data->backend.get();
         if (!backend)
             return;
@@ -540,16 +537,20 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
         if (!sockets)
             return;
 
-        GUniquePtr<RiceAddress> localAddress(rice_tcp_socket_local_addr(socket.get()));
-        auto localAddressString = riceAddressToString(localAddress.get());
+        // The address stays empty when the connection failed.
+        auto localAddressString = emptyString();
+        if (socket) {
+            GUniquePtr<RiceAddress> localAddress(rice_tcp_socket_local_addr(socket.get()));
+            localAddressString = riceAddressToString(localAddress.get());
 
-        auto tcpAddresses = backend->m_tcpAddresses.ensure(data->streamId, [] {
-            return Vector<std::pair<String, String>> { };
-        });
-        tcpAddresses.iterator->value.append({ localAddressString, data->to });
+            auto tcpAddresses = backend->m_tcpAddresses.ensure(data->streamId, [] {
+                return Vector<std::pair<String, String>> { };
+            });
+            tcpAddresses.iterator->value.append({ localAddressString, data->to });
 
-        rice_sockets_add_tcp(sockets.get(), socket.leakRef());
-        backend->configureSockets();
+            rice_sockets_add_tcp(sockets.get(), socket.leakRef());
+            backend->configureSockets();
+        }
 
         callOnMainRunLoopAndWait([&, address = WTF::move(localAddressString)] mutable {
             if (RefPtr connection = backend->messageSenderConnection())
