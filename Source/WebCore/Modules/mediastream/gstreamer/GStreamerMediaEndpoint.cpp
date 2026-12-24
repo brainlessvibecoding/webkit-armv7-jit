@@ -203,6 +203,11 @@ bool GStreamerMediaEndpoint::initializePipeline()
     // Lower default latency from 200ms to 40ms.
     g_object_set(m_webrtcBin.get(), "latency", 40, nullptr);
 
+    // By default a media that becomes inactive gets an EOS on its source pad. The next packet for it then returns EOS
+    // up to the ICE source, which stops, and with it all the medias of the bundle.
+    if (gst_check_version(1, 26, 0))
+        g_object_set(m_webrtcBin.get(), "reuse-source-pads", TRUE, nullptr);
+
     m_srcNetSimOptions = netSimOptionsFromEnvironment("WEBKIT_WEBRTC_NETSIM_SRC_OPTIONS"_s);
     m_sinkNetSimOptions = netSimOptionsFromEnvironment("WEBKIT_WEBRTC_NETSIM_SINK_OPTIONS"_s);
     if (!m_srcNetSimOptions.isEmpty() || !m_sinkNetSimOptions.isEmpty()) {
