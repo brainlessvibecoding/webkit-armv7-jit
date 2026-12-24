@@ -755,6 +755,16 @@ static void findStreamAndApply(WebKitGstIceAgent* agent, unsigned streamId, Func
     }
 }
 
+static std::optional<unsigned> findSessionId(WebKitGstIceAgent* agent, unsigned streamId)
+{
+    Locker locker { agent->priv->streamsLock };
+    for (auto& [sessionId, riceStream] : agent->priv->streams) {
+        if (riceStream->riceStreamId == streamId)
+            return sessionId;
+    }
+    return std::nullopt;
+}
+
 static bool webkitGstWebRTCIceAgentConfigure(WebKitGstIceAgent* backend, RefPtr<SocketProvider>&& socketProvider, ScriptExecutionContextIdentifier identifier)
 {
     auto priv = backend->priv;
@@ -917,6 +927,10 @@ void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent* a
         }
     }
 
+    auto sessionId = findSessionId(agent, streamId);
+    if (!sessionId)
+        return;
+
     findStreamAndApply(agent, streamId, [&](const auto* stream) {
         Locker locker { priv->stateLock };
         if (priv->state >= AgentState::Closing) {
@@ -933,7 +947,7 @@ void webkitGstWebRTCIceAgentLocalCandidateGatheredForStream(WebKitGstIceAgent* a
         GST_DEBUG_OBJECT(agent, "Notifying candidate %s", sdp.utf8());
         ASSERT(startsWith(sdp.span(), "a="_s));
         String strippedSdp(sdp.span().subspan(2));
-        priv->onCandidate(GST_WEBRTC_ICE(agent), streamId, strippedSdp.utf8().data(), priv->onCandidateData);
+        priv->onCandidate(GST_WEBRTC_ICE(agent), *sessionId, strippedSdp.utf8().data(), priv->onCandidateData);
         webkitGstWebRTCIceStreamAddLocalGatheredCandidate(stream, candidate.gathered);
     });
 }
