@@ -182,6 +182,9 @@ AcceleratedSurface::RenderTargetShareableBuffer::~RenderTargetShareableBuffer()
     if (m_fbo)
         glDeleteFramebuffers(1, &m_fbo);
 
+    if (m_stencilBuffer)
+        glDeleteRenderbuffers(1, &m_stencilBuffer);
+
     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidDestroyBuffer(m_id), m_surfaceID);
 }
 
@@ -194,6 +197,16 @@ GraphicsContext* AcceleratedSurface::RenderTargetShareableBuffer::graphicsContex
 {
 #if USE(SKIA)
     if (!m_graphicsContext.context) {
+        // Skia clips and fills paths with the stencil buffer, and can't add one to a wrapped framebuffer.
+        if (!m_stencilBuffer) {
+            glGenRenderbuffers(1, &m_stencilBuffer);
+            glBindRenderbuffer(GL_RENDERBUFFER, m_stencilBuffer);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, m_initialSize.width(), m_initialSize.height());
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_stencilBuffer);
+        }
+
         int stencilBits;
         glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
         const int sampleCount = 0; // 0 == no MSAA.

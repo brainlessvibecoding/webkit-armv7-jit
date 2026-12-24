@@ -201,6 +201,7 @@ private:
         void setReleaseFenceFD(UnixFileDescriptor&&) override;
 
         unsigned m_fbo { 0 };
+        unsigned m_stencilBuffer { 0 };
         UnixFileDescriptor m_renderingFenceFD;
         UnixFileDescriptor m_releaseFenceFD;
 #if USE(SKIA)
