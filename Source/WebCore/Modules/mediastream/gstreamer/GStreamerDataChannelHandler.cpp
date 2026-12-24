@@ -344,7 +344,7 @@ void GStreamerDataChannelHandler::bufferedAmountChanged(size_t bufferedAmount)
         }
 
         postTask([client = m_client, amount = *m_cachedBufferedAmount - bufferedAmount] {
-            if (!client)
+            if (!client || !*client)
                 return;
 
             size_t clientAmount = client.value()->bufferedAmount();
@@ -412,7 +412,7 @@ void GStreamerDataChannelHandler::onError(GError* error)
     DC_WARNING("Got data-channel error %s", error->message);
     GUniquePtr<GError> errorCopy(g_error_copy(error));
     postTask([client = m_client, error = WTF::move(errorCopy)] {
-        if (!client || !error)
+        if (!client || !*client || !error)
             return;
 
         auto rtcError = toRTCError(error.get());
