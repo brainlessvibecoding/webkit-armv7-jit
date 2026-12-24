@@ -71,6 +71,9 @@ static constexpr size_t livePrebufferMs = 40;
 // A live source never waits for its reader: what the reader missed would stay as latency until the end of the stream. Drop
 // down to the prebuffer level above this one.
 static constexpr size_t liveMaximumLatencyMs = 120;
+// Below it, what was left over all the time in this window goes away as well, one quantum at a time where the source is quiet.
+static constexpr size_t liveLatencyWindowMs = 2000;
+static constexpr float liveQuietLevel = 0.01;
 // The most kept while nothing is read, in a suspended AudioContext for instance.
 static constexpr size_t liveMaximumBufferedMs = 1000;
 #endif
@@ -287,6 +290,7 @@ void AudioSourceProviderGStreamer::provideLiveInput(AudioBus& bus, size_t frames
     if (available < (m_isBuffering ? prebufferFrames : framesToProcess)) {
         // Rebuild the cushion rather than alternate between data and silence.
         m_isBuffering = true;
+        resetLiveLatencyWindow();
         bus.zero();
         return;
     }
@@ -297,10 +301,38 @@ void AudioSourceProviderGStreamer::provideLiveInput(AudioBus& bus, size_t frames
         ASP_INFO("Dropping %zu ms of late audio", excess * 1000 / sampleRate);
         for (auto& adapter : m_adapters.values())
             gst_adapter_flush(adapter.get(), std::min<size_t>(gst_adapter_available(adapter.get()), excess * sizeof(float)));
+        available = prebufferFrames;
+        resetLiveLatencyWindow();
     }
 
-    for (unsigned channel = 0; channel < numberOfChannels; ++channel)
+    m_minimumLiveFrames = std::min(m_minimumLiveFrames, available);
+    readLiveQuantum(bus, framesToProcess);
+
+    if (m_excessLiveFrames >= framesToProcess && available >= 2 * framesToProcess && bus.maxAbsValue() < liveQuietLevel) {
+        m_excessLiveFrames -= framesToProcess;
+        m_minimumLiveFrames = std::min(m_minimumLiveFrames, available - framesToProcess);
+        readLiveQuantum(bus, framesToProcess);
+    }
+
+    m_liveWindowFrames += framesToProcess;
+    if (m_liveWindowFrames >= sampleRate * liveLatencyWindowMs / 1000) {
+        size_t excess = m_minimumLiveFrames > prebufferFrames ? m_minimumLiveFrames - prebufferFrames : 0;
+        resetLiveLatencyWindow();
+        m_excessLiveFrames = excess;
+    }
+}
+
+void AudioSourceProviderGStreamer::readLiveQuantum(AudioBus& bus, size_t framesToProcess)
+{
+    for (unsigned channel = 0; channel < bus.numberOfChannels(); ++channel)
         copyGStreamerBuffersToAudioChannel(m_adapters.find(channel + 1)->value.get(), bus, channel, framesToProcess);
+}
+
+void AudioSourceProviderGStreamer::resetLiveLatencyWindow()
+{
+    m_minimumLiveFrames = std::numeric_limits<size_t>::max();
+    m_liveWindowFrames = 0;
+    m_excessLiveFrames = 0;
 }
 #endif
 

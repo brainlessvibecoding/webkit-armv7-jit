@@ -79,9 +79,14 @@ private:
 #if ENABLE(MEDIA_STREAM)
     bool isLive() const { return !!m_pipeline; }
     void provideLiveInput(AudioBus&, size_t framesToProcess) WTF_REQUIRES_LOCK(m_adapterLock);
+    void readLiveQuantum(AudioBus&, size_t framesToProcess) WTF_REQUIRES_LOCK(m_adapterLock);
+    void resetLiveLatencyWindow() WTF_REQUIRES_LOCK(m_adapterLock);
 
     std::atomic<size_t> m_sampleRate { 48000 };
     bool m_isBuffering WTF_GUARDED_BY_LOCK(m_adapterLock) { true };
+    size_t m_minimumLiveFrames WTF_GUARDED_BY_LOCK(m_adapterLock) { std::numeric_limits<size_t>::max() };
+    size_t m_liveWindowFrames WTF_GUARDED_BY_LOCK(m_adapterLock) { 0 };
+    size_t m_excessLiveFrames WTF_GUARDED_BY_LOCK(m_adapterLock) { 0 };
     WeakPtr<MediaStreamTrackPrivate> m_captureSource;
     RefPtr<MediaStreamPrivate> m_streamPrivate;
     GRefPtr<GstElement> m_pipeline;
