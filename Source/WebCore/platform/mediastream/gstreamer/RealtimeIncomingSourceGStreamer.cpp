@@ -60,9 +60,14 @@ static void removeStreamBin(GRefPtr<GstElement>&& bin)
         auto sinkPad = adoptGRef(gst_element_get_static_pad(bin, "sink"));
         gst_pad_unlink(pad, sinkPad.get());
         gst_element_call_async(bin, [](GstElement* bin, gpointer) {
-            gstElementLockAndSetState(bin, GST_STATE_NULL);
-            if (auto pipeline = adoptGRef(gst_element_get_parent(bin)))
-                gst_bin_remove(GST_BIN_CAST(pipeline.get()), bin);
+            // It stays locked, the pipeline must not start it again before it is removed.
+            gst_element_set_locked_state(bin, TRUE);
+            gst_element_set_state(bin, GST_STATE_NULL);
+            // This might be the last reference of the pipeline, which goes on the main thread.
+            callOnMainThread([bin = GRefPtr(bin)] {
+                if (auto pipeline = adoptGRef(gst_element_get_parent(bin.get())))
+                    gst_bin_remove(GST_BIN_CAST(pipeline.get()), bin.get());
+            });
         }, nullptr, nullptr);
         return GST_PAD_PROBE_REMOVE;
     }, bin.leakRef(), gst_object_unref);
