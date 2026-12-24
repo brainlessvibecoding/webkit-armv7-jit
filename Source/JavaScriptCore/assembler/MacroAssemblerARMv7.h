@@ -815,7 +815,7 @@ public:
     {
         RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
         m_assembler.ARM_and(scratch, shift, ARMThumbImmediate::makeEncodedImm(0x1f));
-        m_assembler.sub(scratch, ARMThumbImmediate::makeUInt12(32), scratch);
+        m_assembler.sub(scratch, ARMThumbImmediate::makeEncodedImm(32), scratch);
         m_assembler.ror(dest, src, scratch);
     }
 
@@ -824,7 +824,7 @@ public:
         RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
         move(shift, scratch);
         m_assembler.ARM_and(scratch, scratch, ARMThumbImmediate::makeEncodedImm(0x1f));
-        m_assembler.sub(scratch, ARMThumbImmediate::makeUInt12(32), scratch);
+        m_assembler.sub(scratch, ARMThumbImmediate::makeEncodedImm(32), scratch);
         m_assembler.ror(dest, src, scratch);
     }
 

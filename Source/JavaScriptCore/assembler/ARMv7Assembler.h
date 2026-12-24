@@ -2063,10 +2063,9 @@ public:
     {
         ASSERT(rd != ARMRegisters::pc);
         ASSERT(rn != ARMRegisters::pc);
-        ASSERT(imm.isValid());
-        ASSERT(imm.isUInt12());
+        ASSERT(imm.isEncodedImm());
 
-        if (!((rd | rn) & 8) && !imm.getUInt12())
+        if (!((rd | rn) & 8) && !imm.m_value.asInt)
             m_formatter.oneWordOp10Reg3Reg3(OP_RSB_imm_T1, rn, rd);
         else
             m_formatter.twoWordOp5i6Imm4Reg4EncodedImm(OP_RSB_imm_T2, rn, rd, imm);
