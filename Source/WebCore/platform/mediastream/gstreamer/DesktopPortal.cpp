@@ -159,6 +159,7 @@ void DesktopPortal::waitResponseSignal(CStringView objectPath, ResponseCallback&
 
 void DesktopPortal::notifyResponse(GVariant* parameters)
 {
+    Ref protectedThis { *this };
     auto signalId = std::exchange(m_responseSignalId, 0);
 
     m_currentResponseCallback(parameters);
