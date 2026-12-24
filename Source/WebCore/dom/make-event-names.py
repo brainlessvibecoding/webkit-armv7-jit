@@ -269,7 +269,7 @@ EventNames::EventNames()''')
         writeln('')
         # Content-keyed and immutable, so unlike an AtomString-keyed table this is safe to share
         # between threads: AtomStrings are per-thread and compare by pointer identity.
-        writeln('static constexpr SortedArraySet eventHandlerAttributeNameSet { WTF::toArray<ComparableASCIILiteral>({')
+        writeln('static constexpr SortedArraySet eventHandlerAttributeNameSet { std::to_array<ComparableASCIILiteral>({')
         for name in sorted(event_names_input.keys(), key=lambda name: 'on' + name.lower()):
             conditional = event_names_input[name].get('conditional', None)
             if conditional:
