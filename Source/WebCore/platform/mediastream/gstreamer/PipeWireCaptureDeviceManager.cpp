@@ -79,6 +79,7 @@ void PipeWireCaptureDeviceManager::provisionDevices(int fd)
 void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void()>&& callback)
 {
     if (MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled()) {
+        m_isCameraAccessAllowed = true;
         callback();
         return;
     }
@@ -103,6 +104,7 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
         return;
     }
 
+    m_isCameraAccessAllowed = false;
     m_portal = DesktopPortalCamera::create();
 
     GST_DEBUG("Checking with Camera portal");
@@ -111,6 +113,7 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
         // rank away, and the cameras PipeWire takes from libcamera often have no other provider: list the cameras of
         // the default PipeWire remote here.
         GST_DEBUG("Portal not present or has no camera, using the default PipeWire remote");
+        m_isCameraAccessAllowed = true;
         provisionDevices(-1);
         notifyDevicesComputed();
         return;
@@ -123,6 +126,7 @@ void PipeWireCaptureDeviceManager::computeCaptureDevices(CompletionHandler<void(
         else {
             GST_DEBUG("FD from portal: %d", *fd);
             m_pipewireFd = *fd;
+            m_isCameraAccessAllowed = true;
             provisionDevices(*fd);
         }
 

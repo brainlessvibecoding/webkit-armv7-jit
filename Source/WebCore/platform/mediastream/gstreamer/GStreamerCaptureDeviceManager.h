@@ -66,13 +66,14 @@ public:
 
 protected:
     void clearDevices();
+    void stopMonitor();
+    virtual bool canUseDeviceMonitor() const { return true; }
 
     Vector<CaptureDevice> m_devices;
 
 private:
     void removeDevice(GRefPtr<GstDevice>&&);
     void updateDevice(GRefPtr<GstDevice>&& newDevice, GRefPtr<GstDevice>&& oldDevice);
-    void stopMonitor();
     void refreshCaptureDevices();
 
     std::optional<GStreamerCaptureDevice> captureDeviceFromGstDevice(GRefPtr<GstDevice>&&);
@@ -123,6 +124,7 @@ public:
 private:
     GStreamerVideoCaptureDeviceManager();
     void computeCaptureDevices(CompletionHandler<void()>&&) final;
+    bool canUseDeviceMonitor() const final { return m_pipewireCaptureDeviceManager->isCameraAccessAllowed(); }
     RefPtr<PipeWireCaptureDeviceManager> m_pipewireCaptureDeviceManager;
 };
 

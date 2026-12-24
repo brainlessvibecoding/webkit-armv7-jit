@@ -187,7 +187,7 @@ std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::gstreamerDe
 
 const Vector<CaptureDevice>& GStreamerCaptureDeviceManager::captureDevices()
 {
-    if (m_devices.isEmpty() && !m_isTearingDown)
+    if (m_devices.isEmpty() && !m_isTearingDown && canUseDeviceMonitor())
         refreshCaptureDevices();
 
     return m_devices;

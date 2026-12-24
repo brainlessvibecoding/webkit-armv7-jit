@@ -70,6 +70,8 @@ void GStreamerVideoCaptureDeviceManager::computeCaptureDevices(CompletionHandler
 {
     clearDevices();
     m_pipewireCaptureDeviceManager->computeCaptureDevices(WTF::move(callback));
+    if (!canUseDeviceMonitor())
+        stopMonitor();
 }
 
 CaptureSourceOrError GStreamerVideoCaptureDeviceManager::createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)

@@ -42,6 +42,8 @@ public:
 
     void computeCaptureDevices(CompletionHandler<void()>&&);
     const Vector<CaptureDevice>& captureDevices() const { return m_devices; }
+    // False from the time the camera portal is asked until it lets the camera be used.
+    bool isCameraAccessAllowed() const { return m_isCameraAccessAllowed; }
     CaptureSourceOrError createCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
 
 private:
@@ -52,6 +54,7 @@ private:
     GRefPtr<GstDeviceProvider> m_pipewireDeviceProvider;
     Vector<CaptureDevice> m_devices;
     std::optional<int> m_pipewireFd;
+    bool m_isCameraAccessAllowed { true };
     RefPtr<DesktopPortalCamera> m_portal;
     Vector<CompletionHandler<void()>> m_pendingDeviceCallbacks;
 };
