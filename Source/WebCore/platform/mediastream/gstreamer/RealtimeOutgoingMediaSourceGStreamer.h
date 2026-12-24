@@ -143,6 +143,7 @@ private:
     void trackSettingsChanged(MediaStreamTrackPrivate&) override { initializeSourceFromTrackPrivate(); }
     void trackEnded(MediaStreamTrackPrivate&) override { }
 
+    void dropDataWhenNotSending();
     void checkMid();
 
     struct ExtensionLookupResults {
@@ -158,6 +159,7 @@ private:
 
     RefPtr<GStreamerRTPPacketizer> getPacketizerForRid(const String&);
 
+    unsigned long m_directionPadProbeId { 0 };
     String m_pendingTrackId { emptyString() };
 };
 

@@ -279,10 +279,36 @@ void RealtimeOutgoingMediaSourceGStreamer::setSinkPad(GRefPtr<GstPad>&& pad)
     }), this);
     g_object_get(m_transceiver.get(), "sender", &m_sender.outPtr(), nullptr);
 
+    dropDataWhenNotSending();
+
     checkMid();
     g_signal_connect_swapped(m_transceiver.get(), "notify::mid", G_CALLBACK(+[](RealtimeOutgoingMediaSourceGStreamer* source) {
         source->checkMid();
     }), this);
+}
+
+void RealtimeOutgoingMediaSourceGStreamer::dropDataWhenNotSending()
+{
+    // webrtcbin sends what its sink pads get, whatever the negotiated direction is. The data is dropped before the
+    // encoders. webrtcbin doesn't notify changes of the current direction.
+    auto pad = adoptGRef(gst_element_get_static_pad(m_tee.get(), "sink"));
+    if (m_directionPadProbeId)
+        gst_pad_remove_probe(pad.get(), m_directionPadProbeId);
+
+    m_directionPadProbeId = gst_pad_add_probe(pad.get(), static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST), [](GstPad*, GstPadProbeInfo*, gpointer userData) -> GstPadProbeReturn {
+        GstWebRTCRTPTransceiverDirection direction;
+        g_object_get(userData, "current-direction", &direction, nullptr);
+        switch (direction) {
+        case GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_INACTIVE:
+        case GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY:
+            return GST_PAD_PROBE_DROP;
+        case GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_NONE:
+        case GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY:
+        case GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV:
+            break;
+        }
+        return GST_PAD_PROBE_OK;
+    }, gst_object_ref(m_transceiver.get()), reinterpret_cast<GDestroyNotify>(gst_object_unref));
 }
 
 void RealtimeOutgoingMediaSourceGStreamer::checkMid()
