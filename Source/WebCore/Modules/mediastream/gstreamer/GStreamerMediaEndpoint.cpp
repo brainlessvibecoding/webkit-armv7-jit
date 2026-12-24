@@ -1455,6 +1455,9 @@ void GStreamerMediaEndpoint::recycleTransceiverForSenderTrack(GStreamerRtpSender
     auto msid = makeString(mediaStreamId, ' ', track.id());
     codecPreferences = adoptGRef(gst_caps_make_writable(codecPreferences.leakRef()));
     gst_caps_set_simple(codecPreferences.get(), "a-msid", G_TYPE_STRING, msid.utf8().data(), nullptr);
+    // The new source has its own SSRC, it could not be linked with the one of the previous source.
+    for (unsigned i = 0; i < gst_caps_get_size(codecPreferences.get()); i++)
+        gst_structure_remove_field(gst_caps_get_structure(codecPreferences.get(), i), "ssrc");
     g_object_set(transceiver, "codec-preferences", codecPreferences.get(), nullptr);
 }
 

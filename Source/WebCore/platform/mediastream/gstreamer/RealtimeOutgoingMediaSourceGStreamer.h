@@ -133,6 +133,7 @@ private:
 
     void stopOutgoingSource(StoppedCallback&&);
     void removeOutgoingSource();
+    void removeFromPipeline();
 
     virtual RTCRtpCapabilities rtpCapabilities() const = 0;
     void codecPreferencesChanged();

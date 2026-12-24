@@ -163,7 +163,36 @@ void RealtimeOutgoingMediaSourceGStreamer::stop(StoppedCallback&& callback)
 
     GST_DEBUG_OBJECT(m_bin.get(), "Stopping outgoing source");
     m_isStopped = true;
-    stopOutgoingSource(WTF::move(callback));
+
+    removeFromPipeline();
+    callback();
+}
+
+void RealtimeOutgoingMediaSourceGStreamer::removeFromPipeline()
+{
+    stopUpdatingStats();
+    if (m_track)
+        m_track->removeObserver(*this);
+    if (m_transceiver)
+        g_signal_handlers_disconnect_by_data(m_transceiver.get(), this);
+
+    // The encoders go as well. The pad of webrtcbin stays, the sender might get another source.
+    if (m_webrtcSinkPad) {
+        auto srcPad = adoptGRef(gst_element_get_static_pad(m_bin.get(), "src"));
+        gst_pad_unlink(srcPad.get(), m_webrtcSinkPad.get());
+    }
+    if (auto pipeline = adoptGRef(gst_element_get_parent(m_bin.get())))
+        gst_bin_remove(GST_BIN_CAST(pipeline.get()), m_bin.get());
+
+    // webrtcbin blocks the streaming thread until the media is negotiated and the DTLS keys are there, which might be
+    // never. The main thread can't wait for it. GStreamer keeps the element of the call alive, that must not be the
+    // bin, which has to be destroyed in the main thread, as this source.
+    ref();
+    gst_element_call_async(m_rtpCapsfilter.get(), [](GstElement*, gpointer userData) {
+        gstElementLockAndSetState(static_cast<RealtimeOutgoingMediaSourceGStreamer*>(userData)->m_bin.get(), GST_STATE_NULL);
+    }, this, [](gpointer userData) {
+        static_cast<RealtimeOutgoingMediaSourceGStreamer*>(userData)->deref();
+    });
 }
 
 struct ProbeData {
@@ -267,7 +296,8 @@ void RealtimeOutgoingMediaSourceGStreamer::link()
     GST_DEBUG_OBJECT(m_bin.get(), "Linking webrtcbin pad %" GST_PTR_FORMAT, m_webrtcSinkPad.get());
 
     auto srcPad = adoptGRef(gst_element_get_static_pad(m_bin.get(), "src"));
-    gst_pad_link(srcPad.get(), m_webrtcSinkPad.get());
+    if (auto result = gst_pad_link(srcPad.get(), m_webrtcSinkPad.get()); GST_PAD_LINK_FAILED(result))
+        GST_ERROR_OBJECT(m_bin.get(), "Unable to link to webrtcbin pad %" GST_PTR_FORMAT ": %s", m_webrtcSinkPad.get(), gst_pad_link_get_name(result));
     gst_element_set_locked_state(m_bin.get(), FALSE);
 }
 
