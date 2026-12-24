@@ -337,9 +337,15 @@ GstFlowReturn AudioSourceProviderGStreamer::handleSample(GstAppSink* sink, bool 
                 if (gst_structure_get_int(gst_caps_get_structure(caps, 0), "rate", &sampleRate) && sampleRate > 0)
                     m_sampleRate.store(sampleRate);
             }
+            // The channels arrive one after the other. Drop the same amount from all of them, or they would drift apart.
             size_t maximumSize = m_sampleRate.load() * liveMaximumBufferedMs / 1000 * sizeof(float);
-            if (auto size = gst_adapter_available(adapter); size > maximumSize)
-                gst_adapter_flush(adapter, size - maximumSize);
+            size_t size = std::numeric_limits<size_t>::max();
+            for (auto& channelAdapter : m_adapters.values())
+                size = std::min<size_t>(size, gst_adapter_available(channelAdapter.get()));
+            if (size > maximumSize) {
+                for (auto& channelAdapter : m_adapters.values())
+                    gst_adapter_flush(channelAdapter.get(), size - maximumSize);
+            }
         }
 #endif
     }
@@ -546,6 +552,15 @@ void AudioSourceProviderGStreamer::handleRemovedDeinterleavePad(GstPad* pad)
     gst_pad_unlink(srcPad.get(), sinkSinkPad.get());
     gst_pad_unlink(pad, sinkPad);
     gst_bin_remove_many(GST_BIN_CAST(m_audioSinkBin.get()), queue.get(), sink.get(), nullptr);
+
+#if ENABLE(MEDIA_STREAM)
+    if (isLive()) {
+        // The channels start again from the first one, their number may be another.
+        Locker locker { m_adapterLock };
+        m_adapters.clear();
+        m_isBuffering = true;
+    }
+#endif
 }
 
 void AudioSourceProviderGStreamer::determineSampleRate(const GstCaps* caps)
