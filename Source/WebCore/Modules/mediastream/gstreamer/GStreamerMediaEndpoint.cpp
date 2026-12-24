@@ -575,7 +575,8 @@ Vector<String> getMediaStreamIdsFromSDPMedia(const GstSDPMedia& media)
         auto key = CStringView::unsafeFromUTF8(attribute->key);
         if (key == "msid"_s) {
             auto components = String(byteCast<char8_t>(unsafeSpan(attribute->value))).split(' ');
-            if (components.size() < 2)
+            // The track has no stream if the identifier is "-".
+            if (components.size() < 2 || components[0] == "-"_s)
                 continue;
             mediaStreamIdsSet.add(components[0]);
         }
@@ -587,7 +588,7 @@ Vector<String> getMediaStreamIdsFromSDPMedia(const GstSDPMedia& media)
                 auto innerComponents = outer.split(':');
                 if (innerComponents.size() < 2)
                     continue;
-                if (innerComponents[0] == "msid"_s)
+                if (innerComponents[0] == "msid"_s && innerComponents[1] != "-"_s)
                     mediaStreamIdsSet.add(innerComponents[1]);
             }
         }
@@ -604,15 +605,17 @@ inline bool isRecvDirection(GstWebRTCRTPTransceiverDirection direction)
     return direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV || direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY;
 }
 
+inline bool isSendDirection(GstWebRTCRTPTransceiverDirection direction)
+{
+    return direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV || direction == GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY;
+}
+
 static std::optional<GStreamerMediaEndpointTransceiverState> toGStreamerMediaEndpointTransceiverState(GstElement* webrtcBin, GstWebRTCRTPTransceiver* transceiver, const GstWebRTCSessionDescription* remoteDescription)
 {
     GRefPtr<GstWebRTCRTPReceiver> receiver;
     GUniqueOutPtr<char> midChars;
-    GstWebRTCRTPTransceiverDirection direction, currentDirection, firedDirection;
+    GstWebRTCRTPTransceiverDirection direction, currentDirection;
     guint mLineIndex;
-    // GstWebRTCRTPTransceiver doesn't have a fired-direction property, so use direction. Until
-    // GStreamer 1.26 direction and current-direction always had the same value. This was fixed by:
-    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/commit/cafb999fb0cdf32803fcc3f85f2652212f05c2d0
     g_object_get(transceiver, "receiver", &receiver.outPtr(), "direction", &direction, "current-direction", &currentDirection, "mlineindex", &mLineIndex, "mid", &midChars.outPtr(), nullptr);
     auto mid = GMallocString::unsafeAdoptFromUTF8(WTF::move(midChars));
 #ifndef GST_DISABLE_GST_DEBUG
@@ -620,21 +623,24 @@ static std::optional<GStreamerMediaEndpointTransceiverState> toGStreamerMediaEnd
     auto currentDesc = GMallocString::unsafeAdoptFromUTF8(g_enum_to_string(GST_TYPE_WEBRTC_RTP_TRANSCEIVER_DIRECTION, currentDirection));
     GST_TRACE_OBJECT(webrtcBin, "Receiver = %" GST_PTR_FORMAT ", direction = %s, current-direction = %s, mlineindex = %u, mid = %s", receiver.get(), desc.utf8(), currentDesc.utf8(), mLineIndex, GST_STR_NULL(mid.utf8()));
 #endif
-    firedDirection = currentDirection != GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_NONE ? currentDirection : direction;
-
     if (!mid) [[unlikely]]
         return { };
 
+    // GstWebRTCRTPTransceiver doesn't have a fired-direction property, and current-direction is the one of the last answer.
+    // We receive what the peer offers to send, whether the track is part of a stream or not.
+    std::optional<RTCRtpTransceiverDirection> firedDirection;
     Vector<String> streamIds;
     if (remoteDescription && remoteDescription->sdp && mLineIndex < gst_sdp_message_medias_len(remoteDescription->sdp)) {
         const GstSDPMedia* media = gst_sdp_message_get_media(remoteDescription->sdp, mLineIndex);
-        if (isRecvDirection(direction))
+        if (isRecvDirection(direction) && isSendDirection(getDirectionFromSDPMedia(media))) {
+            firedDirection = toRTCRtpTransceiverDirection(direction);
             streamIds = getMediaStreamIdsFromSDPMedia(*media);
+        }
     }
 
 #ifndef GST_DISABLE_GST_DEBUG
     if (streamIds.isEmpty())
-        GST_TRACE_OBJECT(webrtcBin, "Receiver has no track");
+        GST_TRACE_OBJECT(webrtcBin, "Receiver has no stream");
     else {
         StringBuilder idsMessageBuilder;
         idsMessageBuilder.append(interleave(streamIds, ','));
@@ -643,11 +649,7 @@ static std::optional<GStreamerMediaEndpointTransceiverState> toGStreamerMediaEnd
     }
 #endif
 
-    std::optional<RTCRtpTransceiverDirection> firedDirectionResult;
-    if (!streamIds.isEmpty())
-        firedDirectionResult = toRTCRtpTransceiverDirection(firedDirection);
-
-    return { { String(mid.span()), WTF::move(streamIds), WTF::move(firedDirectionResult) } };
+    return { { String(mid.span()), WTF::move(streamIds), WTF::move(firedDirection) } };
 }
 
 static Vector<GStreamerMediaEndpointTransceiverState> transceiverStatesFromWebRTCBin(const GRefPtr<GstElement>& webrtcBin)
