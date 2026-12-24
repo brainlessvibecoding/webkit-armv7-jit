@@ -92,16 +92,16 @@ void GStreamerSctpTransportBackend::unregisterClient()
 void GStreamerSctpTransportBackend::stateChanged()
 {
     GstWebRTCSCTPTransportState transportState;
-    guint16 maxChannels;
+    unsigned maxChannels;
     uint64_t maxMessageSize;
     g_object_get(m_backend.get(), "state", &transportState, "max-message-size", &maxMessageSize, "max-channels", &maxChannels, nullptr);
-    GST_DEBUG("Notifying SCTP transport state, max-message-size: %" G_GUINT64_FORMAT " max-channels: %" G_GUINT16_FORMAT, maxMessageSize, maxChannels);
+    GST_DEBUG("Notifying SCTP transport state, max-message-size: %" G_GUINT64_FORMAT " max-channels: %u", maxMessageSize, maxChannels);
     callOnMainThread([target = m_signalTarget, transportState, maxChannels, maxMessageSize] {
         auto* backend = target->target();
         if (!backend)
             return;
         if (RefPtr client = backend->m_client.get())
-            client->onStateChanged(toRTCSctpTransportState(transportState), maxMessageSize, maxChannels);
+            client->onStateChanged(toRTCSctpTransportState(transportState), maxMessageSize, static_cast<unsigned short>(maxChannels));
     });
 }
 
