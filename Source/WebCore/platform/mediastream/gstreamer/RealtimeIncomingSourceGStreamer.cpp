@@ -25,7 +25,6 @@
 #include "GStreamerCommon.h"
 #include "NotImplemented.h"
 #include <gst/app/gstappsink.h>
-#include <wtf/MainThread.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
@@ -43,37 +42,6 @@ RealtimeIncomingSourceGStreamer::RealtimeIncomingSourceGStreamer(const CaptureDe
     });
 }
 
-// Takes the bin of a stream, with its parser and decoder, away from the source pad of webrtcbin.
-static void removeStreamBin(GRefPtr<GstElement>&& bin)
-{
-    auto sinkPad = adoptGRef(gst_element_get_static_pad(bin.get(), "sink"));
-    auto webrtcSrcPad = adoptGRef(gst_pad_get_peer(sinkPad.get()));
-    if (!webrtcSrcPad)
-        return;
-
-    gst_pad_add_probe(webrtcSrcPad.get(), GST_PAD_PROBE_TYPE_IDLE, [](GstPad* pad, GstPadProbeInfo*, gpointer userData) -> GstPadProbeReturn {
-        // A late packet must not fail, webrtcbin would stop receiving for all the medias of the bundle.
-        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_DATA_DOWNSTREAM, [](GstPad*, GstPadProbeInfo*, gpointer) -> GstPadProbeReturn {
-            return GST_PAD_PROBE_DROP;
-        }, nullptr, nullptr);
-
-        auto bin = GST_ELEMENT_CAST(userData);
-        auto sinkPad = adoptGRef(gst_element_get_static_pad(bin, "sink"));
-        gst_pad_unlink(pad, sinkPad.get());
-        gst_element_call_async(bin, [](GstElement* bin, gpointer) {
-            // It stays locked, the pipeline must not start it again before it is removed.
-            gst_element_set_locked_state(bin, TRUE);
-            gst_element_set_state(bin, GST_STATE_NULL);
-            // This might be the last reference of the pipeline, which goes on the main thread.
-            callOnMainThread([bin = GRefPtr(bin)] {
-                if (auto pipeline = adoptGRef(gst_element_get_parent(bin.get())))
-                    gst_bin_remove(GST_BIN_CAST(pipeline.get()), bin.get());
-            });
-        }, nullptr, nullptr);
-        return GST_PAD_PROBE_REMOVE;
-    }, bin.leakRef(), gst_object_unref);
-}
-
 bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
 {
     if (m_bin == bin)
@@ -82,9 +50,7 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
     // The peer started another stream for the same track, with its own SSRC and webrtcbin pad.
     if (m_bin) {
         GST_DEBUG_OBJECT(m_bin.get(), "Replaced by %" GST_PTR_FORMAT, bin.get());
-        auto previousBin = m_bin;
         tearDown();
-        removeStreamBin(WTF::move(previousBin));
     }
 
     m_bin = WTF::move(bin);
