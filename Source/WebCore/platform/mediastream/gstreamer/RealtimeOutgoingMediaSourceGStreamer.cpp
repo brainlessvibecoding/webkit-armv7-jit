@@ -26,6 +26,8 @@
 #include "GStreamerMediaStreamSource.h"
 #include "MediaStreamTrack.h"
 
+#include <gst/base/gstbasetransform.h>
+
 #define GST_USE_UNSTABLE_API
 #include <gst/webrtc/webrtc.h>
 #undef GST_USE_UNSTABLE_API
@@ -435,6 +437,9 @@ void RealtimeOutgoingMediaSourceGStreamer::replaceTrack(const RefPtr<MediaStream
         auto newRtpCaps = adoptGRef(gst_caps_make_writable(rtpCaps.leakRef()));
         gst_caps_map_in_place(newRtpCaps.get(), updateMsid, this);
         g_object_set(m_rtpCapsfilter.get(), "caps", newRtpCaps.get(), nullptr);
+        // The filter only asks the funnel for new caps, whose caps stay the same. webrtcbin needs ours with the next
+        // packet, it compares them with the codec preferences when it makes a description.
+        gst_base_transform_reconfigure_src(GST_BASE_TRANSFORM_CAST(m_rtpCapsfilter.get()));
 
         m_pendingTrackId = emptyString();
         g_object_thaw_notify(G_OBJECT(m_transceiver.get()));
