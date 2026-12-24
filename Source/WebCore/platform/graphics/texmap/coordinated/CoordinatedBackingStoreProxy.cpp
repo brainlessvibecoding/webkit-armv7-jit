@@ -360,9 +360,9 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledV
         for (const auto& position : tilePositionsToCreate) {
             auto tile = Tile(generateTileID(), position, tileRectForPosition(position));
 #if ENABLE(DAMAGE_TRACKING)
-            IntRect unscaledDirtyRect = tile.dirtyRect;
+            FloatRect unscaledDirtyRect(tile.dirtyRect);
             unscaledDirtyRect.scale(1 / contentsScale);
-            damage.add(unscaledDirtyRect);
+            damage.add(enclosingIntRect(unscaledDirtyRect));
 #else
             UNUSED_PARAM(damage);
 #endif
