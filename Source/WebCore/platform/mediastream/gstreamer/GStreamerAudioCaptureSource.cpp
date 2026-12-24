@@ -92,6 +92,7 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(GStreamerCaptureDevice&
         GST_DEBUG_CATEGORY_INIT(webkit_audio_capture_source_debug, "webkitaudiocapturesource", 0, "WebKit Audio Capture Source.");
     });
     GST_DEBUG_OBJECT(m_capturer->pipeline(), "Created AudioCaptureSource for device %s", persistentID().utf8().data());
+    m_capturer->addObserver(*this);
 
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.registerCapturer(m_capturer.copyRef());
@@ -100,6 +101,8 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(GStreamerCaptureDevice&
 GStreamerAudioCaptureSource::~GStreamerAudioCaptureSource()
 {
     GST_DEBUG_OBJECT(m_capturer->pipeline(), "Un-registering AudioCaptureSource for device %s", persistentID().utf8().data());
+    m_capturer->removeObserver(*this);
+    m_capturer->stop();
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.unregisterCapturer(*m_capturer);
 }
@@ -115,6 +118,14 @@ void GStreamerAudioCaptureSource::captureDeviceUpdated(const GStreamerCaptureDev
     setName(AtomString { device.label() });
     setPersistentId(device.persistentId());
     configurationChanged();
+}
+
+void GStreamerAudioCaptureSource::configurationChanged()
+{
+    m_currentSettings = { };
+    m_capabilities = { };
+
+    RealtimeMediaSource::configurationChanged();
 }
 
 std::pair<GstClockTime, GstClockTime> GStreamerAudioCaptureSource::queryCaptureLatency() const

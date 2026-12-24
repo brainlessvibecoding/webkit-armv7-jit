@@ -90,6 +90,8 @@ public:
     CaptureDevice::DeviceType deviceType() const { return m_deviceType; }
     const String& devicePersistentId() const { return m_device ? m_device->persistentId() : emptyString(); }
 
+    bool isUsingDefaultDevice() const { return m_device && m_device->isDefault(); }
+
     void stopDevice(bool disconnectSignals);
 
     struct SinkSignalsHolder {

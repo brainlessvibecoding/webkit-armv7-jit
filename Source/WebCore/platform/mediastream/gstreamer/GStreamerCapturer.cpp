@@ -109,14 +109,21 @@ void GStreamerCapturer::setDevice(std::optional<GStreamerCaptureDevice>&& device
         GST_DEBUG_OBJECT(m_pipeline.get(), "Setting new capture device: %s", device->label().utf8().data());
     else
         GST_DEBUG_OBJECT(m_pipeline.get(), "Clearing capture device");
-    tearDown(true);
-    m_device = WTF::move(device);
 
-    if (!m_device) [[unlikely]]
+    if (!device) [[unlikely]] {
+        tearDown(true);
+        m_device.reset();
         return;
+    }
 
-    setupPipeline();
-    start();
+    // The sink with its signal handlers and the caps are kept for the new pipeline.
+    bool wasStopped = isStopped();
+    tearDown(false);
+    m_device = WTF::move(device);
+    if (m_pipeline)
+        setupPipeline();
+    if (!wasStopped)
+        start();
 
 #ifndef GST_DISABLE_GST_DEBUG
     auto totalObservers = m_observers.computeSize();
@@ -252,7 +259,7 @@ void GStreamerCapturer::setupPipeline()
     gst_util_set_object_arg(G_OBJECT(m_capsfilter.get()), "caps-change-mode", "delayed");
 
     gst_app_sink_set_emit_signals(GST_APP_SINK(m_sink.get()), TRUE);
-    g_object_set(m_sink.get(), "enable-last-sample", FALSE, nullptr);
+    g_object_set(m_sink.get(), "enable-last-sample", FALSE, "max-buffers", 1, "drop", TRUE, nullptr);
     g_object_set(m_capsfilter.get(), "caps", m_caps.get(), nullptr);
 
     gst_bin_add_many(GST_BIN_CAST(m_pipeline.get()), source, m_capsfilter.get(), m_valve.get(), queue, m_sink.get(), nullptr);

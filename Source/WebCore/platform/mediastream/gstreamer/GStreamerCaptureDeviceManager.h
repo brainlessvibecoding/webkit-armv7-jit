@@ -74,6 +74,7 @@ protected:
 private:
     void removeDevice(GRefPtr<GstDevice>&&);
     void updateDevice(GRefPtr<GstDevice>&& newDevice, GRefPtr<GstDevice>&& oldDevice);
+    void switchCapturersToDefaultDevice(const GRefPtr<GstDevice>&);
     void refreshCaptureDevices();
 
     std::optional<GStreamerCaptureDevice> captureDeviceFromGstDevice(GRefPtr<GstDevice>&&);
@@ -83,7 +84,6 @@ private:
     Vector<RefPtr<GStreamerCapturer>> m_capturers;
     bool m_isTearingDown { false };
     Vector<CaptureDevice> m_speakerDevices;
-    RefPtr<GStreamerCapturer> m_defaultCapturer;
 };
 
 class GStreamerAudioCaptureDeviceManager final : public GStreamerCaptureDeviceManager {

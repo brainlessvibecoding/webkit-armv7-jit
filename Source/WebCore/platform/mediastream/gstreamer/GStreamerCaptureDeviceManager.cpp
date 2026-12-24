@@ -108,9 +108,8 @@ void GStreamerCaptureDeviceManager::teardown()
     GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Tearing down");
     m_isTearingDown = true;
     stopMonitor();
-    for (auto& capturer : m_capturers)
+    for (auto& capturer : std::exchange(m_capturers, { }))
         capturer->stopDevice(true);
-    m_capturers.clear();
     RealtimeMediaSourceCenter::singleton().removeDevicesChangedObserver(*this);
     m_devices.clear();
     m_gstreamerDevices.clear();
@@ -162,7 +161,8 @@ void GStreamerCaptureDeviceManager::unregisterCapturer(const GStreamerCapturer& 
 void GStreamerCaptureDeviceManager::stopCapturing(const String& persistentId)
 {
     GST_DEBUG("Stopping capturer for device with persistent ID: %s", persistentId.ascii().data());
-    for (auto& capturer : m_capturers) {
+    auto capturers = m_capturers;
+    for (auto& capturer : capturers) {
         GST_DEBUG("Checking capturer with device persistent ID: %s", capturer->devicePersistentId().ascii().data());
         if (capturer->devicePersistentId() != persistentId)
             continue;
@@ -280,36 +280,23 @@ void GStreamerCaptureDeviceManager::removeDevice(GRefPtr<GstDevice>&& gstDevice)
     });
 }
 
+void GStreamerCaptureDeviceManager::switchCapturersToDefaultDevice(const GRefPtr<GstDevice>& gstDevice)
+{
+    auto device = captureDeviceFromGstDevice(GRefPtr(gstDevice));
+    if (!device || !device->isDefault())
+        return;
+
+    auto capturers = m_capturers;
+    for (auto& capturer : capturers) {
+        if (capturer->deviceType() != device->type() || !capturer->isUsingDefaultDevice() || capturer->devicePersistentId() == device->persistentId())
+            continue;
+        capturer->setDevice(GStreamerCaptureDevice { *device });
+    }
+}
+
 void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice, GRefPtr<GstDevice>&& oldGstDevice)
 {
-    GUniquePtr<GstStructure> oldProperties(gst_device_get_properties(oldGstDevice.get()));
-    GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Old props: %" GST_PTR_FORMAT, oldProperties.get());
-    auto wasDefault = gstStructureGet<bool>(oldProperties.get(), "is-default"_s).value_or(false);
-    if (wasDefault) {
-        auto oldGstCaptureDevice = captureDeviceFromGstDevice(GRefPtr(oldGstDevice));
-        if (!oldGstCaptureDevice)
-            return;
-
-        for (auto& capturer : m_capturers) {
-            if (capturer->devicePersistentId() == oldGstCaptureDevice->persistentId()) {
-                m_defaultCapturer = capturer;
-                break;
-            }
-        }
-    }
-
-    GUniquePtr<GstStructure> properties(gst_device_get_properties(gstDevice.get()));
-    GST_DEBUG_OBJECT(m_deviceMonitor.get(), "New props: %" GST_PTR_FORMAT, properties.get());
-    auto isDefault = gstStructureGet<bool>(properties.get(), "is-default"_s).value_or(false);
-    if (isDefault && m_defaultCapturer) {
-        auto gstCaptureDevice = captureDeviceFromGstDevice(GRefPtr(gstDevice));
-        if (!gstCaptureDevice)
-            return;
-
-        m_defaultCapturer->setDevice(WTF::move(gstCaptureDevice));
-        m_defaultCapturer = nullptr;
-    }
-
+    switchCapturersToDefaultDevice(gstDevice);
     removeDevice(WTF::move(oldGstDevice));
     addDevice(WTF::move(gstDevice));
 }
@@ -383,6 +370,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
             name = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device.get()));
             GST_INFO_OBJECT(GST_MESSAGE_SRC(message), "Device added: %s", name.utf8());
 #endif
+            manager->switchCapturersToDefaultDevice(device);
             manager->addDevice(WTF::move(device));
             manager->deviceChanged();
             break;
