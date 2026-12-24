@@ -317,10 +317,8 @@ bool GStreamerMediaEndpoint::initializePipeline()
             endPoint->prepareDataChannel(channel, isLocal);
         }), this);
 
-        ASCIILiteral requestAuxSenderSignalName = "request-aux-sender"_s;
-        if (gst_check_version(1, 25, 0))
-            requestAuxSenderSignalName = "request-post-rtp-aux-sender"_s;
-        g_signal_connect_swapped(m_webrtcBin.get(), requestAuxSenderSignalName.characters(), G_CALLBACK(+[](GStreamerMediaEndpoint* endPoint, GstWebRTCDTLSTransport* transport) -> GstElement* {
+        // Not request-post-rtp-aux-sender: rtpgccbwe takes the transport-wide feedback from the RTP session after it.
+        g_signal_connect_swapped(m_webrtcBin.get(), "request-aux-sender", G_CALLBACK(+[](GStreamerMediaEndpoint* endPoint, GstWebRTCDTLSTransport* transport) -> GstElement* {
             // `sender` ownership is transferred to the signal caller.
             return endPoint->requestAuxiliarySender(GRefPtr(transport));
         }), this);
@@ -847,6 +845,15 @@ void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage, Desc
             return true;
         });
     }
+    scheduleSenderBitratesUpdate();
+}
+
+void GStreamerMediaEndpoint::scheduleSenderBitratesUpdate()
+{
+    callOnMainThread([protectedThis = Ref { *this }] {
+        if (auto peerConnectionBackend = protectedThis->peerConnectionBackend())
+            peerConnectionBackend->updateSenderBitrates();
+    });
 }
 
 void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* description)
@@ -1604,6 +1611,7 @@ void GStreamerMediaEndpoint::createSourceForReplacedTrack(GStreamerRtpSenderBack
     source->setSinkPad(WTF::move(sinkPad));
     source->link();
     source->start();
+    scheduleSenderBitratesUpdate();
 }
 
 void GStreamerMediaEndpoint::doCreateOffer(const RTCOfferOptions& options)
@@ -2376,6 +2384,9 @@ GstElement* GStreamerMediaEndpoint::requestAuxiliarySender(GRefPtr<GstWebRTCDTLS
         return nullptr;
     }
 
+    // Less is of no use for video, it is better to lose some of it.
+    g_object_set(estimator, "min-bitrate", 64000u, nullptr);
+
     auto holder = createAuxiliarySenderDataHolder();
     holder->endPoint = this;
     holder->transport = WTF::move(transport);
@@ -2386,12 +2397,12 @@ GstElement* GStreamerMediaEndpoint::requestAuxiliarySender(GRefPtr<GstWebRTCDTLS
         uint32_t estimatedBitrate;
         g_object_get(estimator, "estimated-bitrate", &estimatedBitrate, nullptr);
 
-        callOnMainThread([weakEndPoint = holder->endPoint, transport = holder->transport, estimatedBitrate] {
+        callOnMainThread([weakEndPoint = holder->endPoint, transport = holder->transport, estimator = GRefPtr { estimator }, estimatedBitrate] mutable {
             RefPtr endPoint = weakEndPoint.get();
             if (!endPoint)
                 return;
             if (auto peerConnectionBackend = endPoint->peerConnectionBackend())
-                peerConnectionBackend->dispatchSenderBitrateRequest(transport, estimatedBitrate);
+                peerConnectionBackend->bandwidthEstimationChanged(WTF::move(transport), WTF::move(estimator), estimatedBitrate);
         });
     }), holder, reinterpret_cast<GClosureNotify>(+[](gpointer data, GClosure*) {
         destroyAuxiliarySenderDataHolder(static_cast<AuxiliarySenderDataHolder*>(data));

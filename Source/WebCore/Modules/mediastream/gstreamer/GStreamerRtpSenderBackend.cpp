@@ -84,6 +84,14 @@ void GStreamerRtpSenderBackend::clearSource()
     ASSERT(hasSource());
     GST_DEBUG_OBJECT(m_rtcSender.get(), "Clearing source");
     m_source = nullptr;
+    updateBitrates();
+}
+
+void GStreamerRtpSenderBackend::updateBitrates()
+{
+    // The senders share what the estimation allows.
+    if (RefPtr peerConnectionBackend = m_peerConnectionBackend.get())
+        peerConnectionBackend->updateSenderBitrates();
 }
 
 void GStreamerRtpSenderBackend::setSource(Source&& source)
@@ -103,6 +111,7 @@ void GStreamerRtpSenderBackend::setSource(Source&& source)
         source->setParameters(WTF::move(parameters));
     }, [](std::nullptr_t&) {
     });
+    updateBitrates();
 }
 
 void GStreamerRtpSenderBackend::takeSource(GStreamerRtpSenderBackend& backend)
@@ -171,6 +180,7 @@ bool GStreamerRtpSenderBackend::replaceTrack(RTCRtpSender& sender, MediaStreamTr
     });
 
     peerConnectionBackend->trackWasReplaced(previousTrackId, newTrack ? newTrack->id() : emptyString());
+    updateBitrates();
     return true;
 }
 
@@ -283,6 +293,10 @@ void GStreamerRtpSenderBackend::setParameters(const RTCRtpSendParameters& parame
         auto priorityType = fromRTCPriorityType(encoding.priority);
         g_object_set(m_rtcSender.get(), "priority", priorityType, nullptr);
     }
+
+    // The new maximum has replaced the bitrate the estimation allows.
+    updateBitrates();
+
     promise.resolve();
 }
 
@@ -311,15 +325,6 @@ std::unique_ptr<RTCDtlsTransportBackend> GStreamerRtpSenderBackend::dtlsTranspor
     if (!transport)
         return nullptr;
     return makeUnique<GStreamerDtlsTransportBackend>(WTF::move(transport));
-}
-
-void GStreamerRtpSenderBackend::dispatchBitrateRequest(uint32_t bitrate)
-{
-    switchOn(m_source, [&](Ref<RealtimeOutgoingAudioSourceGStreamer>& source) {
-        source->dispatchBitrateRequest(bitrate);
-    }, [&](Ref<RealtimeOutgoingVideoSourceGStreamer>& source) {
-        source->dispatchBitrateRequest(bitrate);
-    }, [](const std::nullptr_t&) { });
 }
 
 #undef GST_CAT_DEFAULT

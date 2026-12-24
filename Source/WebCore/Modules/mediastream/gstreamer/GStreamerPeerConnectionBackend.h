@@ -28,6 +28,7 @@
 #include <gst/gst.h>
 #include <wtf/HashMap.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/glib/GThreadSafeWeakPtr.h>
 
 namespace WebCore {
 
@@ -52,7 +53,8 @@ public:
 
     GStreamerRtpSenderBackend& backendFromRTPSender(RTCRtpSender&);
 
-    void dispatchSenderBitrateRequest(const GRefPtr<GstWebRTCDTLSTransport>&, uint32_t bitrate);
+    void bandwidthEstimationChanged(GRefPtr<GstWebRTCDTLSTransport>&&, GRefPtr<GstElement>&& estimator, uint32_t bitrate);
+    void updateSenderBitrates();
 
 private:
     void prepareForClose() final;
@@ -122,6 +124,13 @@ private:
     bool m_isRemoteDescriptionSet { false };
 
     Function<void(String&&)> m_rtcStatsLogCallback;
+
+    struct BandwidthEstimation {
+        GThreadSafeWeakPtr<GstWebRTCDTLSTransport> transport;
+        GThreadSafeWeakPtr<GstElement> estimator;
+        uint32_t bitrate { 0 };
+    };
+    Vector<BandwidthEstimation> m_bandwidthEstimations;
 };
 
 } // namespace WebCore

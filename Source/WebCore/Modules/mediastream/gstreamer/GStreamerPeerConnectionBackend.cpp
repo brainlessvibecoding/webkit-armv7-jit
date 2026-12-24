@@ -144,27 +144,58 @@ GStreamerRtpSenderBackend& GStreamerPeerConnectionBackend::backendFromRTPSender(
     return static_cast<GStreamerRtpSenderBackend&>(*sender.backend());
 }
 
-void GStreamerPeerConnectionBackend::dispatchSenderBitrateRequest(const GRefPtr<GstWebRTCDTLSTransport>& transport, uint32_t bitrate)
+void GStreamerPeerConnectionBackend::bandwidthEstimationChanged(GRefPtr<GstWebRTCDTLSTransport>&& transport, GRefPtr<GstElement>&& estimator, uint32_t bitrate)
 {
-    // The estimate is for the whole transport, bundled senders share it. Audio is not adapted.
-    Vector<Ref<GStreamerRtpSenderBackend>> videoSenders;
-    for (auto& transceiver : protectedPeerConnection()->currentTransceivers()) {
-        if (transceiver->sender().isStopped())
+    ASSERT(isMainThread());
+    m_bandwidthEstimations.removeAllMatching([&](auto& estimation) {
+        auto otherEstimator = estimation.estimator.get();
+        return !otherEstimator || otherEstimator == estimator;
+    });
+    m_bandwidthEstimations.append({ GThreadSafeWeakPtr { transport.get() }, GThreadSafeWeakPtr { estimator.get() }, bitrate });
+    updateSenderBitrates();
+}
+
+void GStreamerPeerConnectionBackend::updateSenderBitrates()
+{
+    // Audio is not adapted, leave it some of the estimate.
+    static constexpr uint32_t audioBitrate = 64000;
+
+    for (auto& estimation : m_bandwidthEstimations) {
+        auto transport = estimation.transport.get();
+        auto estimator = estimation.estimator.get();
+        if (!transport || !estimator)
             continue;
 
-        Ref senderBackend = backendFromRTPSender(transceiver->sender());
-        auto* videoSource = senderBackend->videoSource();
-        if (!videoSource || !videoSource->track())
+        // The estimate is for the whole transport, bundled senders share it.
+        Vector<Ref<RealtimeOutgoingVideoSourceGStreamer>> videoSources;
+        uint64_t maximumBitrate = 0;
+        for (auto& transceiver : protectedPeerConnection()->currentTransceivers()) {
+            if (transceiver->sender().isStopped())
+                continue;
+
+            Ref senderBackend = backendFromRTPSender(transceiver->sender());
+            RefPtr videoSource = senderBackend->videoSource();
+            if (!videoSource || !videoSource->track() || !videoSource->maximumBitrate())
+                continue;
+
+            GRefPtr<GstWebRTCDTLSTransport> candidate;
+            g_object_get(senderBackend->rtcSender(), "transport", &candidate.outPtr(), nullptr);
+            if (candidate != transport)
+                continue;
+
+            maximumBitrate += videoSource->maximumBitrate();
+            videoSources.append(videoSource.releaseNonNull());
+        }
+        if (videoSources.isEmpty())
             continue;
 
-        GRefPtr<GstWebRTCDTLSTransport> candidate;
-        g_object_get(senderBackend->rtcSender(), "transport", &candidate.outPtr(), nullptr);
-        if (candidate == transport)
-            videoSenders.append(WTF::move(senderBackend));
+        // An estimate that grows beyond what is sent takes long to come down when the network gets slower.
+        g_object_set(estimator.get(), "max-bitrate", static_cast<uint32_t>(std::min<uint64_t>(maximumBitrate + audioBitrate, std::numeric_limits<uint32_t>::max())), nullptr);
+
+        uint64_t videoBitrate = estimation.bitrate > 2 * audioBitrate ? estimation.bitrate - audioBitrate : estimation.bitrate / 2;
+        for (auto& videoSource : videoSources)
+            videoSource->dispatchBitrateRequest(std::min<uint64_t>(videoBitrate * videoSource->maximumBitrate() / maximumBitrate, videoSource->maximumBitrate()));
     }
-
-    for (auto& sender : videoSenders)
-        sender->dispatchBitrateRequest(bitrate / videoSenders.size());
 }
 
 void GStreamerPeerConnectionBackend::getStats(Ref<DeferredPromise>&& promise)

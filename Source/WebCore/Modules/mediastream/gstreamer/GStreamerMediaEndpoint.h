@@ -196,6 +196,7 @@ private:
 #endif
 
     void linkOutgoingSources(GstSDPMessage*, DescriptionType);
+    void scheduleSenderBitratesUpdate();
 
     String trackIdFromSDPMedia(const GstSDPMedia&);
 

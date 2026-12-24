@@ -38,6 +38,7 @@ public:
     RefPtr<GStreamerRTPPacketizer> createPacketizer(RefPtr<UniqueSSRCGenerator>, const GstStructure*, GUniquePtr<GstStructure>&&) final;
     GRefPtr<GstCaps> codecsInSendingOrder(GRefPtr<GstCaps>&&) const final;
 
+    uint32_t maximumBitrate() const;
     void dispatchBitrateRequest(uint32_t bitrate) final;
 
 protected:

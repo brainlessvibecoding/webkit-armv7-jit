@@ -228,14 +228,32 @@ void GStreamerVideoRTPPacketizer::configure(const GstStructure* encodingParamete
 
     if (auto maxBitrate = gstStructureGet<unsigned>(encodingParameters, "max-bitrate"_s)) {
         // maxBitrate is expessed in bits/s but the encoder property is in Kbit/s.
-        if (*maxBitrate >= 1000) {
-            if (*maxBitrate / 1000 < UINT_MAX)
-                g_object_set(m_encoder.get(), "bitrate", static_cast<uint32_t>(*maxBitrate / 1000), nullptr);
-        }
+        g_object_set(m_encoder.get(), "bitrate", std::max(*maxBitrate / 1000, 1u), nullptr);
     }
 
     if (auto scaleResolutionDownBy = gstStructureGet<double>(encodingParameters, "scale-resolution-down-by"_s))
         g_object_set(m_encoder.get(), "scale-resolution-down-by", *scaleResolutionDownBy, nullptr);
+}
+
+uint32_t GStreamerVideoRTPPacketizer::maximumBitrate() const
+{
+    // The default of the encoder.
+    static constexpr uint32_t defaultBitrate = 2048000;
+    if (!m_encodingParameters)
+        return defaultBitrate;
+
+    if (auto maxBitrate = gstStructureGet<unsigned>(m_encodingParameters.get(), "max-bitrate"_s); maxBitrate)
+        return std::max(*maxBitrate, 1000u);
+
+    // A smaller layer needs less, in proportion to its pixels.
+    auto scale = std::max(gstStructureGet<double>(m_encodingParameters.get(), "scale-resolution-down-by"_s).value_or(1), 1.0);
+    return std::max<uint32_t>(defaultBitrate / (scale * scale), 1000);
+}
+
+void GStreamerVideoRTPPacketizer::setBitrate(uint32_t bitrate)
+{
+    // The encoder property is in Kbit/s.
+    g_object_set(m_encoder.get(), "bitrate", std::max(std::min(bitrate, maximumBitrate()) / 1000, 1u), nullptr);
 }
 
 void GStreamerVideoRTPPacketizer::updateStats()

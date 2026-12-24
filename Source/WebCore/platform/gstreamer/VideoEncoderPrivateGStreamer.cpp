@@ -619,17 +619,6 @@ static void videoEncoderConstructed(GObject* encoder)
     auto* sinkPad = webkitGstGhostPadFromStaticTemplate(&encoderSinkTemplate, "sink"_s, nullptr);
     GST_OBJECT_FLAG_SET(sinkPad, GST_PAD_FLAG_NEED_PARENT);
     gst_pad_set_event_function(sinkPad, reinterpret_cast<GstPadEventFunction>(+[](GstPad* pad, GstObject* parent, GstEvent* event) -> gboolean {
-        if (GST_EVENT_TYPE(event) == GST_EVENT_CUSTOM_DOWNSTREAM_OOB) {
-            const auto* structure = gst_event_get_structure(event);
-            if (gst_structure_has_name(structure, "encoder-bitrate-change-request")) {
-                auto bitrate = gstStructureGet<unsigned>(structure, "bitrate"_s);
-                RELEASE_ASSERT(bitrate);
-                g_object_set(parent, "bitrate", static_cast<uint32_t>(*bitrate), nullptr);
-                gst_event_unref(event);
-                return TRUE;
-            }
-        }
-
         if (GST_EVENT_TYPE(event) == GST_EVENT_CAPS) {
             auto self = WEBKIT_VIDEO_ENCODER(parent);
             auto scaleResolutionDownBy = self->priv->scaleResolutionDownBy;

@@ -36,6 +36,9 @@ public:
 
     void updateStats() final;
 
+    uint32_t maximumBitrate() const final;
+    void setBitrate(uint32_t) final;
+
 private:
     explicit GStreamerVideoRTPPacketizer(GRefPtr<GstElement>&& encoder, GRefPtr<GstElement>&& payloader, GUniquePtr<GstStructure>&& encodingParameters, GRefPtr<GstCaps>&& rtpCaps, std::optional<int>&& payloadType);
 

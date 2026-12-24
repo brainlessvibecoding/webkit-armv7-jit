@@ -54,6 +54,10 @@ public:
 
     virtual void updateStats() { };
 
+    // In bits/s. Zero when the bitrate does not adapt to the network.
+    virtual uint32_t maximumBitrate() const { return 0; }
+    virtual void setBitrate(uint32_t) { }
+
     void reconfigure(GUniquePtr<GstStructure>&&);
 
 protected:
