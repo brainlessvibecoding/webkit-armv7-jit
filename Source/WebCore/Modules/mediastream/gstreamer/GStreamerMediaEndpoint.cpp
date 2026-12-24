@@ -775,6 +775,12 @@ void GStreamerMediaEndpoint::linkOutgoingSources(GstSDPMessage* sdpMessage, Desc
 
 void GStreamerMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* description)
 {
+    if (description && description->type() == RTCSdpType::Rollback && fetchSignalingState(m_webrtcBin.get()) != GST_WEBRTC_SIGNALING_STATE_HAVE_LOCAL_OFFER) {
+        if (auto peerConnectionBackend = this->peerConnectionBackend())
+            peerConnectionBackend->setLocalDescriptionFailed(Exception { ExceptionCode::InvalidStateError, "No local offer to roll back"_s });
+        return;
+    }
+
     RefPtr initialDescription = description;
     if (!initialDescription) {
         // Generate offer or answer. Workaround for https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/3218.
@@ -959,6 +965,10 @@ void GStreamerMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
     auto peerConnectionBackend = this->peerConnectionBackend();
     if (!peerConnectionBackend)
         return;
+    if (description.type() == RTCSdpType::Rollback && fetchSignalingState(m_webrtcBin.get()) != GST_WEBRTC_SIGNALING_STATE_HAVE_REMOTE_OFFER) {
+        peerConnectionBackend->setRemoteDescriptionFailed(Exception { ExceptionCode::InvalidStateError, "No remote offer to roll back"_s });
+        return;
+    }
     auto localDescription = peerConnectionBackend->connection().localDescription();
     String localDescriptionSdp = localDescription ? localDescription->sdp() : emptyString();
     std::optional<RTCSdpType> localDescriptionSdpType = localDescription ? std::make_optional(localDescription->type()) : std::nullopt;

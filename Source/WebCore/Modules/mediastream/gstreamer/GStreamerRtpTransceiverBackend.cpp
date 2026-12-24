@@ -197,6 +197,12 @@ ExceptionOr<void> GStreamerRtpTransceiverBackend::setCodecPreferences(const Vect
     return { };
 }
 
+void GStreamerRtpTransceiverBackend::keepAfterRollback()
+{
+    if (gstObjectHasProperty(m_rtcTransceiver.get(), "remove-on-rollback"_s))
+        g_object_set(m_rtcTransceiver.get(), "remove-on-rollback", FALSE, nullptr);
+}
+
 void GStreamerRtpTransceiverBackend::tearDown()
 {
     m_rtcTransceiver.clear();

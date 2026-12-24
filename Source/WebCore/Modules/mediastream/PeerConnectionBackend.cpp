@@ -329,7 +329,6 @@ void PeerConnectionBackend::setLocalDescription(const RTCSessionDescription* ses
 {
     ASSERT(!m_peerConnection->isClosed());
 
-    m_isProcessingLocalDescriptionRollback = sessionDescription && sessionDescription->type() == RTCSdpType::Rollback;
     m_isProcessingLocalDescriptionAnswer = sessionDescription && (sessionDescription->type() == RTCSdpType::Answer || sessionDescription->type() == RTCSdpType::Pranswer);
     m_setDescriptionCallback = WTF::move(callback);
     doSetLocalDescription(sessionDescription);
@@ -404,11 +403,6 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
         if (peerConnection.isClosed())
             return;
 
-        Vector<MediaStreamAndTrackItem> removeList;
-        Vector<Ref<MediaStreamTrack>> muteTrackList;
-        if (m_isProcessingLocalDescriptionRollback && transceiverStates)
-            processTransceiversWithoutState(peerConnection, *transceiverStates, removeList, muteTrackList);
-
         peerConnection.updateTransceiversAfterSuccessfulLocalDescription();
         peerConnection.updateSctpBackend(WTF::move(sctpBackend), maxMessageSize);
 
@@ -424,6 +418,8 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
 
         if (m_isProcessingLocalDescriptionAnswer && transceiverStates) {
             // Compute track related events.
+            Vector<MediaStreamAndTrackItem> removeList;
+            Vector<Ref<MediaStreamTrack>> muteTrackList;
             Vector<MediaStreamAndTrackItem> addListNoOp;
             for (auto& transceiverState : *transceiverStates) {
                 RefPtr<RTCRtpTransceiver> transceiver;
@@ -441,21 +437,20 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
                     transceiver->setFiredDirection(transceiverState.firedDirection);
                 }
             }
-        }
+            for (auto& track : muteTrackList) {
+                track->setShouldFireMuteEventImmediately(true);
+                track->protectedSource()->setMuted(true);
+                track->setShouldFireMuteEventImmediately(false);
+                if (peerConnection.isClosed())
+                    return;
+            }
 
-        for (auto& track : muteTrackList) {
-            track->setShouldFireMuteEventImmediately(true);
-            track->protectedSource()->setMuted(true);
-            track->setShouldFireMuteEventImmediately(false);
-            if (peerConnection.isClosed())
-                return;
-        }
-
-        for (auto& pair : removeList) {
-            DEBUG_LOG(LOGIDENTIFIER, "Removing track "_s, pair.track->id(), " from MediaStream "_s, pair.stream->id());
-            pair.stream->privateStream().removeTrack(pair.track->privateTrack());
-            if (peerConnection.isClosed())
-                return;
+            for (auto& pair : removeList) {
+                DEBUG_LOG(LOGIDENTIFIER, "Removing track "_s, pair.track->id(), " from MediaStream "_s, pair.stream->id());
+                pair.stream->privateStream().removeTrack(pair.track->privateTrack());
+                if (peerConnection.isClosed())
+                    return;
+            }
         }
 
         callback({ });

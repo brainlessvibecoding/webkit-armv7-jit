@@ -43,6 +43,9 @@ public:
 
     void tearDown();
 
+    // The rollback of the remote description that created a transceiver removes it, unless addTrack() used it.
+    void keepAfterRollback();
+
     RTCRtpTransceiverDirection direction() const final;
     std::optional<RTCRtpTransceiverDirection> currentDirection() const final;
     void setDirection(RTCRtpTransceiverDirection) final;

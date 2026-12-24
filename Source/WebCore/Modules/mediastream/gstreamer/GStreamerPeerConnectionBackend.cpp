@@ -345,6 +345,9 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
         if (!transceiver)
             return Exception { ExceptionCode::TypeError, "Unable to add track"_s };
 
+        auto& transceiverBackend = *static_cast<GStreamerRtpTransceiverBackend*>(transceiver->backend());
+        transceiverBackend.keepAfterRollback();
+
         // 5. If transceiver.[[Direction]] is "recvonly", set transceiver.[[Direction]] to "sendrecv".
         // 6. If transceiver.[[Direction]] is "inactive", set transceiver.[[Direction]] to "sendonly".
         auto direction = transceiver->direction();
@@ -353,7 +356,7 @@ ExceptionOr<Ref<RTCRtpSender>> GStreamerPeerConnectionBackend::addTrack(MediaStr
         else if (direction == RTCRtpTransceiverDirection::Inactive)
             transceiver->setDirection(RTCRtpTransceiverDirection::Sendonly);
 
-        m_endpoint->recycleTransceiverForSenderTrack(backendFromRTPSender(*sender), *static_cast<GStreamerRtpTransceiverBackend*>(transceiver->backend()), track, mediaStreamIds);
+        m_endpoint->recycleTransceiverForSenderTrack(backendFromRTPSender(*sender), transceiverBackend, track, mediaStreamIds);
 
         // 11. Update the negotiation-needed flag for connection.
         m_endpoint->onNegotiationNeeded();
@@ -442,8 +445,20 @@ Ref<RTCRtpTransceiver> GStreamerPeerConnectionBackend::newRemoteTransceiver(std:
 
 void GStreamerPeerConnectionBackend::removeTransceiversNotIn(const Vector<GRefPtr<GstWebRTCRTPTransceiver>>& rtcTransceivers)
 {
-    protectedPeerConnection()->removeInternalTransceivers([&](auto& transceiver) {
-        return !transceiver.stopped() && !rtcTransceivers.contains(backendFromRTPTransceiver(transceiver).rtcTransceiver());
+    Ref peerConnection = m_peerConnection.get();
+    Vector<Ref<RTCRtpTransceiver>> removedTransceivers;
+    for (auto& transceiver : peerConnection->currentTransceivers()) {
+        auto* rtcTransceiver = backendFromRTPTransceiver(transceiver).rtcTransceiver();
+        if (rtcTransceiver && !rtcTransceivers.contains(rtcTransceiver))
+            removedTransceivers.append(transceiver);
+    }
+
+    // Stopping one looks for it in the connection, to discard a source that replaceTrack() made for it.
+    for (auto& transceiver : removedTransceivers)
+        [[maybe_unused]] auto result = transceiver->stop();
+
+    peerConnection->removeInternalTransceivers([&](auto& transceiver) {
+        return removedTransceivers.containsIf([&](auto& removed) { return removed.ptr() == &transceiver; });
     });
 }
 

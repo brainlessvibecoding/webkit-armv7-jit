@@ -288,7 +288,6 @@ private:
     String m_logIdentifierString;
     bool m_finishedGatheringCandidates { false };
     bool m_isProcessingLocalDescriptionAnswer { false };
-    bool m_isProcessingLocalDescriptionRollback { false };
 
 #if PLATFORM(WPE) || PLATFORM(GTK)
     String m_jsonFilePath;
