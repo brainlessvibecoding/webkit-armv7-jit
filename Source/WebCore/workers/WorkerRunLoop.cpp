@@ -342,8 +342,9 @@ WorkerDedicatedRunLoop::RunInModeResult WorkerDedicatedRunLoop::runInMode(Worker
 
     case MessageQueueTimeout:
 #if USE(GLIB)
-        // The wait can also have been for a source of the main context.
-        if (!m_sharedTimer->isActive() || m_sharedTimer->fireTimeDelay() > 0_s)
+        // The wait can also have been for a source of the main context. The shared timer runs JavaScript, so it fires in
+        // the default mode only, not inside a synchronous load.
+        if (!predicate.isDefaultMode() || !m_sharedTimer->isActive() || m_sharedTimer->fireTimeDelay() > 0_s)
             break;
 #endif
         if (!context->isClosing() && !isBeingDebugged()) {
