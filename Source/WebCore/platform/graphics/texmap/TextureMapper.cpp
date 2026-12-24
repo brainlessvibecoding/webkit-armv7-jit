@@ -619,10 +619,21 @@ void TextureMapper::drawPartsOfRoundedRectClip(const FloatRect& rect, const Tran
     // The clip shader is several times slower than a plain copy, and it needs blending. Only the pixels of the
     // rounded corners need it, the scissor box cuts the rest of the edges.
     IntRect drawnRect = clipStack().current().scissorBox;
-    if (modelViewMatrix.isAffine()) {
-        auto quadBox = modelViewMatrix.mapQuad(rect).enclosingBoundingBox();
-        quadBox.inflate(1);
-        drawnRect.intersect(quadBox);
+    bool isAffine = modelViewMatrix.isAffine();
+    if (isAffine) {
+        auto quadBox = modelViewMatrix.mapQuad(rect).boundingBox();
+        quadBox.inflate(2);
+        quadBox.intersect(drawnRect);
+        drawnRect = enclosingIntRect(quadBox);
+    }
+    if (drawnRect.isEmpty())
+        return;
+
+    // The shader doesn't divide the position by its w, so with a perspective the parts wouldn't match.
+    if (!isAffine) {
+        SetForScope part(m_roundedRectClipPart, RoundedRectClipPart::Corners);
+        drawFunction();
+        return;
     }
 
     Vector<IntRect, 4> corners;
@@ -684,13 +695,18 @@ void TextureMapper::drawPartsOfRoundedRectClip(const FloatRect& rect, const Tran
         return;
     }
 
-    for (auto& [partRect, clipPart] : parts) {
+    // The parts don't overlap, so their order only matters for the number of program changes.
+    for (auto clipPart : { RoundedRectClipPart::Inside, RoundedRectClipPart::Corners }) {
         SetForScope part(m_roundedRectClipPart, clipPart);
-        clipStack().push();
-        clipStack().intersect(partRect);
-        clipStack().applyIfNeeded();
-        drawFunction();
-        clipStack().pop();
+        for (auto& [partRect, partClipPart] : parts) {
+            if (partClipPart != clipPart)
+                continue;
+            clipStack().push();
+            clipStack().intersect(partRect);
+            clipStack().applyIfNeeded();
+            drawFunction();
+            clipStack().pop();
+        }
     }
     clipStack().applyIfNeeded();
 }
@@ -1037,6 +1053,10 @@ void TextureMapper::drawUnitRect(TextureMapperShaderProgram& program, GLenum dra
 
 void TextureMapper::draw(const FloatRect& rect, const TransformationMatrix& modelViewMatrix, TextureMapperShaderProgram& program, GLenum drawingMode, OptionSet<TextureMapperFlags> flags)
 {
+    // The scissor of the previous clip is still set then, see ClipStack::apply().
+    if (clipStack().isCurrentScissorBoxEmpty())
+        return;
+
     TransformationMatrix matrix(modelViewMatrix);
     matrix.multiply(TransformationMatrix::rectToRect(FloatRect(0, 0, 1, 1), rect));
 
@@ -1552,8 +1572,8 @@ bool TextureMapper::beginRoundedRectClip(const TransformationMatrix& modelViewMa
         // The shader takes the pixels whose center is inside the rect. With these as the scissor box, only the
         // corners need the shader.
         auto box = quad.boundingBox();
-        IntPoint minPoint(clampToInteger(std::ceil(box.x() - 0.5f)), clampToInteger(std::ceil(box.y() - 0.5f)));
-        IntPoint maxPoint(clampToInteger(std::ceil(box.maxX() - 0.5f)), clampToInteger(std::ceil(box.maxY() - 0.5f)));
+        IntPoint minPoint(clampTo<int>(std::ceil(box.x() - 0.5f)), clampTo<int>(std::ceil(box.y() - 0.5f)));
+        IntPoint maxPoint(clampTo<int>(std::ceil(box.maxX() - 0.5f)), clampTo<int>(std::ceil(box.maxY() - 0.5f)));
         rect.intersect(IntRect(minPoint, maxPoint - minPoint));
 
         const std::array<FloatRect, 4> cornerRects { targetRect.topLeftCorner(), targetRect.topRightCorner(), targetRect.bottomLeftCorner(), targetRect.bottomRightCorner() };
