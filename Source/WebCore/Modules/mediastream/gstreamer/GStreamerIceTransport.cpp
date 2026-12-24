@@ -50,6 +50,8 @@ typedef struct _WebKitGstIceTransportPrivate {
     RiceCandidatePair selectedPair WTF_GUARDED_BY_LOCK(selectedPairLock);
     GRefPtr<GstElement> src;
     GRefPtr<GstElement> sink;
+    // Of the last packet, on the streaming thread.
+    bool sendsOverTcp;
 } WebKitGstIceTransportPrivate;
 
 typedef struct _WebKitGstIceTransport {
@@ -65,6 +67,15 @@ GST_DEBUG_CATEGORY(webkit_webrtc_ice_transport_debug);
 #define GST_CAT_DEFAULT webkit_webrtc_ice_transport_debug
 
 WEBKIT_DEFINE_TYPE_WITH_CODE(WebKitGstIceTransport, webkit_gst_webrtc_ice_transport, GST_TYPE_WEBRTC_ICE_TRANSPORT, GST_DEBUG_CATEGORY_INIT(webkit_webrtc_ice_transport_debug, "webkitwebrtcricetransport", 0, "WebRTC ICE transport"))
+
+// Audio and DTLS handshakes are mostly smaller, video and data channel transfers larger.
+static constexpr size_t maximumPacketSizeWhenCongested = 600;
+
+// RFC 5761, section 4. The encryption leaves the header readable.
+static bool isRTCP(std::span<const uint8_t> packet)
+{
+    return packet.size() > 1 && packet[0] >> 6 == 2 && packet[1] >= 192 && packet[1] <= 223;
+}
 
 static GstFlowReturn iceTransportHandleSample(WebKitGstIceTransport* self, GstAppSink* sink, bool isPreroll)
 {
@@ -103,6 +114,14 @@ static GstFlowReturn iceTransportHandleSample(WebKitGstIceTransport* self, GstAp
         bufferData.append(mappedBuffer.mutableSpan<uint8_t>());
     }
 
+    // More than the connection to a TURN server takes would only wait there, until the media is too late and the
+    // connection is given up. It has to be dropped before it is encrypted, the records of TLS are numbered.
+    // Small packets go on, so that a change to a connection without TCP is seen here.
+    if (self->priv->sendsOverTcp && bufferData.size() > maximumPacketSizeWhenCongested && !isRTCP(bufferData.span()) && webkitGstWebRTCIceStreamIsTcpCongested(stream.get())) {
+        GST_TRACE_OBJECT(self, "The connection is congested, dropping a packet of %zu bytes", bufferData.size());
+        return GST_FLOW_OK;
+    }
+
     RiceTransmit transmit;
     rice_transmit_init(&transmit);
 
@@ -118,6 +137,7 @@ static GstFlowReturn iceTransportHandleSample(WebKitGstIceTransport* self, GstAp
     auto from = riceAddressToString(transmit.from);
     auto to = riceAddressToString(transmit.to);
     auto protocol = riceTransmitTransportToIceProtocol(transmit);
+    self->priv->sendsOverTcp = protocol == RTCIceProtocol::Tcp;
     auto handle = riceTransmitToSharedMemoryHandle(&transmit);
     if (!handle) [[unlikely]] {
         GST_WARNING_OBJECT(self, "Failed to create shared memory handle, dropping the packet");

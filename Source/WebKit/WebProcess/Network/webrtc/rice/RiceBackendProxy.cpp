@@ -171,6 +171,11 @@ void RiceBackendProxy::tcpClosed(unsigned streamId, String&& from, String&& to)
     m_client->tcpClosed(streamId, WTF::move(from), WTF::move(to));
 }
 
+void RiceBackendProxy::tcpCongested(unsigned streamId, bool isCongested)
+{
+    m_client->tcpCongested(streamId, isCongested);
+}
+
 void RiceBackendProxy::removeSocket(unsigned streamId, unsigned componentId, WebCore::RTCIceProtocol protocol, String&& from, String&& to)
 {
     MessageSender::send(Messages::RiceBackend::RemoveSocket { streamId, componentId, protocol, WTF::move(from), WTF::move(to) });

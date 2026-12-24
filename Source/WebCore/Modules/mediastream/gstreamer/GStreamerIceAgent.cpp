@@ -780,6 +780,15 @@ static bool webkitGstWebRTCIceAgentConfigure(WebKitGstIceAgent* backend, RefPtr<
         webkitGstWebRTCIceAgentWakeup(self.get());
     });
 
+    priv->backendClient->setTcpCongestedCallback([weakThis = GThreadSafeWeakPtr(backend)](unsigned streamId, bool isCongested) mutable {
+        auto self = weakThis.get();
+        if (!self)
+            return;
+        findStreamAndApply(self.get(), streamId, [streamId, isCongested](const auto* stream) {
+            webkitGstWebRTCIceStreamSetTcpCongested(stream, streamId, isCongested);
+        });
+    });
+
     priv->recvSource = agentSourceNew(GThreadSafeWeakPtr(backend));
     g_source_attach(priv->recvSource.get(), priv->runLoop->mainContext());
     return true;

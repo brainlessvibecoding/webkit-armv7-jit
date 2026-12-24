@@ -58,6 +58,7 @@ struct IceGeneration {
     bool gatheringDone { false };
     bool isConnected { false };
     bool hasFailed { false };
+    bool isTcpCongested { false };
 
     // Only one side has given its credentials yet.
     bool isProposed() const { return localCredentials.isSet() != remoteCredentials.isSet(); }
@@ -483,6 +484,22 @@ void webkitGstWebRTCIceStreamHandleTcpClosed(const WebKitGstIceStream* stream, u
         return;
     auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
     rice_stream_handle_tcp_closed(riceStream.get(), riceFrom.get(), riceTo.get(), now.nanoseconds());
+}
+
+void webkitGstWebRTCIceStreamSetTcpCongested(const WebKitGstIceStream* stream, unsigned riceStreamId, bool isCongested)
+{
+    GST_DEBUG_OBJECT(stream, "TCP connection of stream %u is %scongested", riceStreamId, isCongested ? "" : "not ");
+    Locker locker { stream->priv->generationsLock };
+    for (auto& generation : stream->priv->generations) {
+        if (generation.riceStreamId == riceStreamId)
+            generation.isTcpCongested = isCongested;
+    }
+}
+
+bool webkitGstWebRTCIceStreamIsTcpCongested(const WebKitGstIceStream* stream)
+{
+    Locker locker { stream->priv->generationsLock };
+    return stream->priv->generations[stream->priv->currentGeneration].isTcpCongested;
 }
 
 GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream* stream)

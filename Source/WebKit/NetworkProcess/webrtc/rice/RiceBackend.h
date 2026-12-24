@@ -37,7 +37,9 @@
 #include <wtf/Expected.h>
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
 #include <wtf/Identified.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/RefCounted.h>
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMalloc.h>
@@ -116,6 +118,8 @@ private:
     GRefPtr<RiceTcpListener> listenForTcpConnections(unsigned streamId, const RiceAddress*);
     bool receiveData(unsigned streamId, RiceSockets*);
     void configureSockets();
+    bool isTcpCongestionStarting(unsigned streamId, RiceSockets*, const RiceAddress*, const RiceAddress*);
+    void checkTcpCongestion(unsigned streamId, const String&, const String&, unsigned count);
 
     struct SocketData {
         GRefPtr<RiceSockets> sockets;
@@ -129,6 +133,11 @@ private:
     HashMap<unsigned, Vector<GUniquePtr<RiceAddress>>, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_udpAddresses;
 
     HashMap<String, GUniquePtr<RiceAddress>> m_addressCache;
+
+    // The TCP connection of a stream that has more to send than it should.
+    HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_congestedStreams;
+    // Since when a stream's TCP connection seems to need too long for what it has to send.
+    HashMap<unsigned, MonotonicTime, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_delayedStreams;
 
     const RiceAddress* ensureRiceAddressFromCache(const String&);
 };

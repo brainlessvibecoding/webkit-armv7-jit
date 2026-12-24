@@ -79,12 +79,17 @@ public:
     void setTcpClosedCallback(TcpClosedCallback&& callback) { m_tcpClosedCallback = WTF::move(callback); }
     void tcpClosed(unsigned streamId, String&& from, String&& to) { m_tcpClosedCallback(streamId, WTF::move(from), WTF::move(to)); }
 
+    using TcpCongestedCallback = WTF::Function<void(unsigned, bool)>;
+    void setTcpCongestedCallback(TcpCongestedCallback&& callback) { m_tcpCongestedCallback = WTF::move(callback); }
+    void tcpCongested(unsigned streamId, bool isCongested) { m_tcpCongestedCallback(streamId, isCongested); }
+
 private:
     RiceBackendClient() = default;
 
     IncomingDataCallback m_incomingDataCallback;
     AllocatedSocketCallback m_allocatedSocketCallback;
     TcpClosedCallback m_tcpClosedCallback;
+    TcpCongestedCallback m_tcpCongestedCallback;
 };
 
 using RiceBackendIdentifier = AtomicObjectIdentifier<RiceBackendClient>;

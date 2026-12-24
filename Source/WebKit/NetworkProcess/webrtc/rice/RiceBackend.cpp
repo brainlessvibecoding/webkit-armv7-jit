@@ -61,6 +61,37 @@ using namespace WebCore;
 static constexpr unsigned maximumPacketsPerDispatch = 64;
 static constexpr unsigned maximumCachedAddresses = 1024;
 
+// How often a congested connection is looked at, for the first two seconds and after that.
+static constexpr Seconds tcpCongestionCheckInterval = 20_ms;
+static constexpr Seconds tcpCongestionLateCheckInterval = 100_ms;
+static constexpr unsigned maximumFrequentTcpCongestionChecks = 100;
+
+// A connection starts slowly, and after a pause too: the first key frame seems to need long although it doesn't.
+static constexpr Seconds minimumTcpDelayDuration = 200_ms;
+
+// Media is late when more than this waits on a TCP connection. The time is an estimate that misses a peer that doesn't
+// read, and a key frame alone can be 64 KB.
+bool RiceBackend::isTcpCongestionStarting(unsigned streamId, RiceSockets* sockets, const RiceAddress* from, const RiceAddress* to)
+{
+    uint32_t delay;
+    if (rice_sockets_get_tcp_unsent(sockets, from, to, &delay) > 128 * KB)
+        return true;
+
+    if (delay <= 300) {
+        m_delayedStreams.remove(streamId);
+        return false;
+    }
+
+    auto now = MonotonicTime::now();
+    return now - m_delayedStreams.add(streamId, now).iterator->value >= minimumTcpDelayDuration;
+}
+
+static bool isTcpCongestionContinuing(RiceSockets* sockets, const RiceAddress* from, const RiceAddress* to)
+{
+    uint32_t delay;
+    return rice_sockets_get_tcp_unsent(sockets, from, to, &delay) > 32 * KB || delay > 100;
+}
+
 struct RecvSource {
     GSource source;
     Atomic<bool> needsDispatch;
@@ -283,12 +314,43 @@ void RiceBackend::sendData(unsigned streamId, WebCore::RTCIceProtocol protocol, 
     auto result = rice_sockets_send(sockets.get(), transport, riceFrom, riceTo, buffer->span().data(), buffer->size());
     if (result != RICE_ERROR_SUCCESS)
         g_printerr("Failed to send data, error code: %d\n", static_cast<uint32_t>(result));
+
+    if (transport == RICE_TRANSPORT_TYPE_TCP && !m_congestedStreams.contains(streamId)
+        && isTcpCongestionStarting(streamId, sockets.get(), riceFrom, riceTo)) {
+        m_congestedStreams.add(streamId);
+        m_delayedStreams.remove(streamId);
+        m_ipcConnection->send(Messages::RiceBackendProxy::TcpCongested { streamId, true }, messageSenderDestinationID());
+        checkTcpCongestion(streamId, from, to, 1);
+    }
+}
+
+void RiceBackend::checkTcpCongestion(unsigned streamId, const String& from, const String& to, unsigned count)
+{
+    auto interval = count > maximumFrequentTcpCongestionChecks ? tcpCongestionLateCheckInterval : tcpCongestionCheckInterval;
+    RunLoop::mainSingleton().dispatchAfter(interval, [weakThis = ThreadSafeWeakPtr { *this }, streamId, from, to, count] {
+        RefPtr self = weakThis.get();
+        if (!self)
+            return;
+
+        // Nothing waits on a connection that was closed.
+        auto sockets = self->getSocketsForStream(streamId);
+        GUniquePtr<RiceAddress> riceFrom(riceAddressFromString(from));
+        GUniquePtr<RiceAddress> riceTo(riceAddressFromString(to));
+        if (sockets && isTcpCongestionContinuing(sockets.get(), riceFrom.get(), riceTo.get())) {
+            self->checkTcpCongestion(streamId, from, to, count + 1);
+            return;
+        }
+
+        self->m_congestedStreams.remove(streamId);
+        self->m_ipcConnection->send(Messages::RiceBackendProxy::TcpCongested { streamId, false }, self->messageSenderDestinationID());
+    });
 }
 
 void RiceBackend::finalizeStream(unsigned streamId)
 {
     MESSAGE_CHECK(isValidStreamId(streamId));
 
+    m_delayedStreams.remove(streamId);
     m_udpAddresses.removeIf([&](auto& keyValue) -> bool {
         auto& [key, addresses] = keyValue;
         if (key != streamId)

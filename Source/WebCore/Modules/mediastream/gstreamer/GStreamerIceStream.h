@@ -57,6 +57,11 @@ void webkitGstWebRTCIceStreamHandleIncomingData(const WebKitGstIceStream*, unsig
 void webkitGstWebRTCIceStreamHandleAllocatedSocket(const WebKitGstIceStream*, unsigned riceStreamId, unsigned componentId, WebCore::RTCIceProtocol, String&&, String&&, String&&);
 void webkitGstWebRTCIceStreamHandleTcpClosed(const WebKitGstIceStream*, unsigned riceStreamId, String&&, String&&);
 
+void webkitGstWebRTCIceStreamSetTcpCongested(const WebKitGstIceStream*, unsigned riceStreamId, bool);
+
+// Whether the network takes the media slower than it is sent.
+bool webkitGstWebRTCIceStreamIsTcpCongested(const WebKitGstIceStream*);
+
 // The one that carries the media.
 GRefPtr<RiceStream> webkitGstWebRTCIceStreamGetRiceStream(WebKitGstIceStream*);
 // They go to the latest credentials of the peer, unless the ID names the ones they came for.
