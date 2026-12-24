@@ -277,14 +277,20 @@ static void bindPulse(Vector<CString>& args)
     // FIXME: The server can be defined in config files we'd have to parse.
     // They can also be set as X11 props but that is getting a bit ridiculous.
     const char* pulseServer = g_getenv("PULSE_SERVER");
+    const bool usesNamedPulseSocket = pulseServer && g_str_has_prefix(pulseServer, "unix:");
+    bool hasPulseServer = usesNamedPulseSocket;
     if (pulseServer) {
-        if (g_str_has_prefix(pulseServer, "unix:"))
+        if (usesNamedPulseSocket)
             bindIfExists(args, pulseServer + 5, BindFlags::ReadWrite);
         // else it uses tcp
     } else {
         const char* runtimeDir = g_get_user_runtime_dir();
         GUniquePtr<char> pulseRuntimeDir(g_build_filename(runtimeDir, "pulse", nullptr));
         bindIfExists(args, pulseRuntimeDir.get(), BindFlags::ReadWrite);
+
+        // Clients create the directory too, so only the socket tells that there is a server.
+        GUniquePtr<char> pulseSocket(g_build_filename(pulseRuntimeDir.get(), "native", nullptr));
+        hasPulseServer = g_file_test(pulseSocket.get(), G_FILE_TEST_EXISTS);
     }
 
     const char* pulseConfig = g_getenv("PULSE_CLIENTCONFIG");
@@ -302,10 +308,15 @@ static void bindPulse(Vector<CString>& args)
     bindIfExists(args, asoundHomeConfigDir.get());
 
     // Pulseaudio service ran as system daemon, allows multi-user setups
-    bindIfExists(args, "/run/pulse", BindFlags::ReadWrite);
+    if (!usesNamedPulseSocket) {
+        bindIfExists(args, "/run/pulse", BindFlags::ReadWrite);
+        hasPulseServer |= g_file_test("/run/pulse", G_FILE_TEST_IS_DIR);
+    }
 
-    // This is the ultimate fallback to raw ALSA
-    bindIfExists(args, "/dev/snd", BindFlags::Device);
+    // This is the ultimate fallback to raw ALSA, which gives access to every microphone. Leave it out
+    // when there is a sound server.
+    if (!hasPulseServer)
+        bindIfExists(args, "/dev/snd", BindFlags::Device);
 }
 
 static void bindSndio(Vector<CString>& args)
