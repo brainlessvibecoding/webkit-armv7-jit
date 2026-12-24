@@ -25,6 +25,7 @@
 #include "GStreamerCommon.h"
 #include "NotImplemented.h"
 #include <gst/app/gstappsink.h>
+#include <wtf/MainThread.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
