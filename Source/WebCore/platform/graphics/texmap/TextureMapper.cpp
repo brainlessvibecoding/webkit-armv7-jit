@@ -1567,11 +1567,16 @@ bool TextureMapper::beginRoundedRectClip(const TransformationMatrix& modelViewMa
     FloatQuad quad = modelViewMatrix.projectQuad(targetRect.rect());
     IntRect rect = quad.enclosingBoundingBox();
 
+    // The rounding errors of the shader decide about a pixel whose center is right on an edge.
+    auto box = quad.boundingBox();
+    bool hasAmbiguousEdge = std::ranges::any_of(std::array { box.x(), box.y(), box.maxX(), box.maxY() }, [](float edge) {
+        return std::abs(edge - std::floor(edge) - 0.5f) < 1.0f / 32;
+    });
+
     std::array<IntRect, 4> corners;
-    if (modelViewMatrix.isAffine() && quad.isRectilinear()) {
+    if (modelViewMatrix.isAffine() && quad.isRectilinear() && !hasAmbiguousEdge) {
         // The shader takes the pixels whose center is inside the rect. With these as the scissor box, only the
         // corners need the shader.
-        auto box = quad.boundingBox();
         IntPoint minPoint(clampTo<int>(std::ceil(box.x() - 0.5f)), clampTo<int>(std::ceil(box.y() - 0.5f)));
         IntPoint maxPoint(clampTo<int>(std::ceil(box.maxX() - 0.5f)), clampTo<int>(std::ceil(box.maxY() - 0.5f)));
         rect.intersect(IntRect(minPoint, maxPoint - minPoint));
