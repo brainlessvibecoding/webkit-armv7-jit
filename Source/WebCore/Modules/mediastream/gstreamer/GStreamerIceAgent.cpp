@@ -661,19 +661,20 @@ void webkitGstWebRTCIceAgentClosed(WebKitGstIceAgent* agent)
     GST_DEBUG_OBJECT(agent, "Agent successfully closed");
     auto priv = agent->priv;
 
-    Locker locker { priv->stateLock };
-    priv->state = AgentState::Closed;
+    GRefPtr<GstPromise> closePromise;
+    {
+        Locker locker { priv->stateLock };
+        priv->state = AgentState::Closed;
+        closePromise = WTF::move(priv->closePromise);
+    }
 
     {
         Locker locker { priv->streamsLock };
         priv->streams.clear();
     }
 
-    if (!priv->closePromise)
-        return;
-
-    gst_promise_reply(priv->closePromise.get(), nullptr);
-    priv->closePromise.clear();
+    if (closePromise)
+        gst_promise_reply(closePromise.get(), nullptr);
 }
 
 static bool webkitGstWebRTCIceAgentIsClosed(WebKitGstIceAgent* agent)
@@ -693,35 +694,20 @@ static void webkitGstWebRTCIceAgentClose(GstWebRTCICE* ice, GstPromise* promise)
         GST_DEBUG_OBJECT(ice, "Attempting to close connection");
         if (backend->priv->state >= AgentState::Closing) {
             GST_DEBUG_OBJECT(ice, "Agent %s, no need to close again", backend->priv->state == AgentState::Closed ? "was closed" : "is closing");
+            locker.unlockEarly();
+            if (promise)
+                gst_promise_reply(promise, nullptr);
             return;
         }
 
         backend->priv->closePromise = promise;
-        backend->priv->state = AgentState::Closing;
+        backend->priv->state = promise ? AgentState::Closing : AgentState::Closed;
         auto now = WTF::MonotonicTime::now().secondsSinceEpoch();
         rice_agent_close(backend->priv->agent.get(), now.nanoseconds());
     }
 
-    {
-        Locker locker { backend->priv->stateLock };
-
-        if (!backend->priv->closePromise) {
-            GST_DEBUG_OBJECT(ice, "No need to wait close procedure completion");
-            backend->priv->state = AgentState::Closed;
-            return;
-        }
-    }
-
-    GST_DEBUG_OBJECT(ice, "Waiting close procedure completion");
+    // The promise is answered when librice reports that the agent is closed.
     webkitGstWebRTCIceAgentWakeup(backend);
-
-    auto timeout = WTF::MonotonicTime::now().secondsSinceEpoch() + 2_s;
-    while (WTF::MonotonicTime::now().secondsSinceEpoch() < timeout) {
-        if (webkitGstWebRTCIceAgentIsClosed(backend))
-            return;
-        g_main_context_iteration(backend->priv->runLoop->mainContext(), FALSE);
-    }
-    GST_DEBUG_OBJECT(ice, "Agent failed to properly close connections");
 }
 #endif
 
