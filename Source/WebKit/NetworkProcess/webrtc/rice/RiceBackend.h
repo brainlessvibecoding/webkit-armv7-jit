@@ -118,12 +118,12 @@ private:
         GRefPtr<RiceSockets> sockets;
         GRefPtr<GSource> source;
         Vector<GRefPtr<RiceTcpListener>> tcpListeners;
+        Vector<std::pair<String, String>> tcpAddresses;
     };
     Lock m_socketsLock;
     HashMap<unsigned, SocketData, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_sockets WTF_GUARDED_BY_LOCK(m_socketsLock);
 
     HashMap<unsigned, Vector<GUniquePtr<RiceAddress>>, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_udpAddresses;
-    HashMap<unsigned, Vector<std::pair<String, String>>, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_tcpAddresses;
 
     HashMap<String, GUniquePtr<RiceAddress>> m_addressCache;
 

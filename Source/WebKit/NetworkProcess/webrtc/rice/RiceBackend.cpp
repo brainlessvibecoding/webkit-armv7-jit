@@ -298,24 +298,15 @@ void RiceBackend::finalizeStream(unsigned streamId)
         return true;
     });
 
-    m_tcpAddresses.removeIf([&](auto& keyValue) -> bool {
-        auto& [key, addresses] = keyValue;
-        if (key != streamId)
-            return false;
-
-        auto riceSockets = getSocketsForStream(streamId);
-        for (auto& [localAddressString, remoteAddressString] : addresses) {
-            GUniquePtr<RiceAddress> localAddress(riceAddressFromString(localAddressString));
-            GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(remoteAddressString));
-            [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(riceSockets.get(), localAddress.get(), remoteAddress.get()));
-        }
-        return true;
-    });
-
     SocketData data;
     {
         Locker locker { m_socketsLock };
         data = m_sockets.take(streamId);
+    }
+    for (auto& [localAddressString, remoteAddressString] : data.tcpAddresses) {
+        GUniquePtr<RiceAddress> localAddress(riceAddressFromString(localAddressString));
+        GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(remoteAddressString));
+        [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(data.sockets.get(), localAddress.get(), remoteAddress.get()));
     }
     if (data.source)
         g_source_destroy(data.source.get());
@@ -473,7 +464,7 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
 
     {
         Locker locker { m_socketsLock };
-        m_sockets.add(streamId, SocketData { WTF::move(sockets), source, WTF::move(tcpListeners) });
+        m_sockets.add(streamId, SocketData { WTF::move(sockets), source, WTF::move(tcpListeners), { } });
     }
     configureSockets();
     g_source_attach(source.get(), m_runLoop->mainContext());
@@ -524,8 +515,8 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
     data->streamId = streamId;
     data->componentId = componentId;
     data->protocol = protocol;
-    data->from = from;
-    data->to = to;
+    data->from = from.isolatedCopy();
+    data->to = to.isolatedCopy();
 
     rice_tcp_connect(remoteAddress.get(), [](RiceTcpSocket* rawSocket, void* userData) {
         auto socket = adoptGRef(rawSocket);
@@ -544,10 +535,13 @@ void RiceBackend::allocateSocket(unsigned streamId, unsigned componentId, WebCor
             GUniquePtr<RiceAddress> localAddress(rice_tcp_socket_local_addr(socket.get()));
             localAddressString = riceAddressToString(localAddress.get());
 
-            auto tcpAddresses = backend->m_tcpAddresses.ensure(data->streamId, [] {
-                return Vector<std::pair<String, String>> { };
-            });
-            tcpAddresses.iterator->value.append({ localAddressString, data->to });
+            {
+                Locker locker { backend->m_socketsLock };
+                auto it = backend->m_sockets.find(data->streamId);
+                if (it == backend->m_sockets.end())
+                    return;
+                it->value.tcpAddresses.append({ localAddressString.isolatedCopy(), data->to.isolatedCopy() });
+            }
 
             rice_sockets_add_tcp(sockets.get(), socket.leakRef());
             backend->configureSockets();
@@ -576,15 +570,13 @@ void RiceBackend::removeSocket(unsigned streamId, unsigned componentId, WebCore:
         return;
 
     [[maybe_unused]] auto socket = adoptGRef(rice_sockets_remove_tcp(sockets.get(), localAddress.get(), remoteAddress.get()));
-    m_tcpAddresses.removeIf([&](auto& item) -> bool {
-        auto& [key, addresses] = item;
-        if (key != streamId)
-            return false;
 
-        addresses.removeFirstMatching([&](const auto& pair) -> bool {
-            return pair.first == from && pair.second == to;
-        });
-        return addresses.isEmpty();
+    Locker locker { m_socketsLock };
+    auto it = m_sockets.find(streamId);
+    if (it == m_sockets.end())
+        return;
+    it->value.tcpAddresses.removeFirstMatching([&](const auto& pair) -> bool {
+        return pair.first == from && pair.second == to;
     });
 }
 
