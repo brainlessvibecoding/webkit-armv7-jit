@@ -26,6 +26,7 @@
 
 #include "GStreamerCommon.h"
 #include "GStreamerMockDeviceProvider.h"
+#include <wtf/SetForScope.h>
 #include <wtf/glib/GMallocString.h>
 #include <wtf/glib/GSpanExtras.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -38,6 +39,7 @@ GST_DEBUG_CATEGORY(webkitGStreamerCaptureDeviceManagerDebugCategory);
 
 static bool audioCaptureSingletonInitialized = false;
 static bool videoCaptureSingletonInitialized = false;
+static bool s_isNotifyingDevicesChanged = false;
 
 #if GST_CHECK_VERSION(1, 28, 0)
 // The providers start in a thread of the monitor, while the main thread waits. One may never answer.
@@ -134,6 +136,10 @@ void GStreamerCaptureDeviceManager::stopMonitor()
 
 void GStreamerCaptureDeviceManager::devicesChanged()
 {
+    // The device monitor of the manager that reports the change is up to date, and the other managers have other devices.
+    if (s_isNotifyingDevicesChanged)
+        return;
+
     GST_INFO_OBJECT(m_deviceMonitor.get(), "RealtimeMediaSourceCenter notified devices list update, clearing our internal cache");
     stopMonitor();
     clearDevices();
@@ -143,6 +149,7 @@ void GStreamerCaptureDeviceManager::clearDevices()
 {
     m_gstreamerDevices.clear();
     m_devices.clear();
+    m_speakerDevices.clear();
 }
 
 void GStreamerCaptureDeviceManager::deviceWillBeRemoved(const String& persistentId)
@@ -270,22 +277,6 @@ void GStreamerCaptureDeviceManager::addDevice(GRefPtr<GstDevice>&& device)
         m_devices.append(m_gstreamerDevices.last());
 }
 
-void GStreamerCaptureDeviceManager::removeDevice(GRefPtr<GstDevice>&& gstDevice)
-{
-    m_gstreamerDevices.removeFirstMatching([&](auto& captureDevice) -> bool {
-        if (captureDevice.device() != gstDevice.get())
-            return false;
-
-        m_devices.removeFirstMatching([&](auto& device) -> bool {
-            return device.persistentId() == captureDevice.persistentId();
-        });
-        m_speakerDevices.removeFirstMatching([&](auto& device) -> bool {
-            return device.persistentId() == captureDevice.persistentId();
-        });
-        return true;
-    });
-}
-
 void GStreamerCaptureDeviceManager::switchCapturersToDefaultDevice(const GRefPtr<GstDevice>& gstDevice)
 {
     auto device = captureDeviceFromGstDevice(GRefPtr(gstDevice));
@@ -300,18 +291,17 @@ void GStreamerCaptureDeviceManager::switchCapturersToDefaultDevice(const GRefPtr
     }
 }
 
-void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice, GRefPtr<GstDevice>&& oldGstDevice)
+void GStreamerCaptureDeviceManager::notifyDevicesChanged()
 {
-    switchCapturersToDefaultDevice(gstDevice);
-    removeDevice(WTF::move(oldGstDevice));
-    addDevice(WTF::move(gstDevice));
+    clearDevices();
+    SetForScope isNotifyingDevicesChanged(s_isNotifyingDevicesChanged, true);
+    deviceChanged();
 }
 
 void GStreamerCaptureDeviceManager::refreshCaptureDevices()
 {
     GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Refreshing capture devices");
-    m_devices.clear();
-    m_gstreamerDevices.clear();
+    clearDevices();
     if (m_isTearingDown)
         return;
 
@@ -383,8 +373,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
             GST_INFO_OBJECT(GST_MESSAGE_SRC(message), "Device added: %s", name.utf8());
 #endif
             manager->switchCapturersToDefaultDevice(device);
-            manager->addDevice(WTF::move(device));
-            manager->deviceChanged();
+            manager->notifyDevicesChanged();
             break;
         case GST_MESSAGE_DEVICE_REMOVED:
             gst_message_parse_device_removed(message, &device.outPtr());
@@ -392,20 +381,17 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
             name = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device.get()));
             GST_INFO_OBJECT(GST_MESSAGE_SRC(message), "Device removed: %s", name.utf8());
 #endif
-            manager->removeDevice(WTF::move(device));
-            manager->deviceChanged();
+            manager->notifyDevicesChanged();
             break;
-        case GST_MESSAGE_DEVICE_CHANGED: {
-            GRefPtr<GstDevice> oldDevice;
-
-            gst_message_parse_device_changed(message, &device.outPtr(), &oldDevice.outPtr());
+        case GST_MESSAGE_DEVICE_CHANGED:
+            gst_message_parse_device_changed(message, &device.outPtr(), nullptr);
 #ifndef GST_DISABLE_GST_DEBUG
             name = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device.get()));
             GST_INFO_OBJECT(GST_MESSAGE_SRC(message), "Device changed: %s", name.utf8());
 #endif
-            manager->updateDevice(WTF::move(device), WTF::move(oldDevice));
+            manager->switchCapturersToDefaultDevice(device);
+            manager->clearDevices();
             break;
-        }
         default:
             break;
         }

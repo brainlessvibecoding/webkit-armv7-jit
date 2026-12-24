@@ -72,8 +72,7 @@ protected:
     Vector<CaptureDevice> m_devices;
 
 private:
-    void removeDevice(GRefPtr<GstDevice>&&);
-    void updateDevice(GRefPtr<GstDevice>&& newDevice, GRefPtr<GstDevice>&& oldDevice);
+    void notifyDevicesChanged();
     void switchCapturersToDefaultDevice(const GRefPtr<GstDevice>&);
     void refreshCaptureDevices();
 
