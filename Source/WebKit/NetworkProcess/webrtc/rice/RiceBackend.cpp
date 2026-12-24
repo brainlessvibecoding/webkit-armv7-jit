@@ -475,6 +475,7 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
         Locker locker { m_socketsLock };
         m_sockets.add(streamId, SocketData { WTF::move(sockets), source, WTF::move(tcpListeners) });
     }
+    configureSockets();
     g_source_attach(source.get(), m_runLoop->mainContext());
     m_udpAddresses.add(streamId, WTF::move(udpAddresses));
 
