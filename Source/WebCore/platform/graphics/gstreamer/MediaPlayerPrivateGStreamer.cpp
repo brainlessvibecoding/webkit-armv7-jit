@@ -754,6 +754,15 @@ void MediaPlayerPrivateGStreamer::seekToTarget(const SeekTarget& inTarget)
         // We can seek now.
         if (!doSeek(target, player->rate())) {
             GST_DEBUG_OBJECT(pipeline(), "[Seek] seeking to %s failed", toString(target.time).utf8().data());
+            // didEnd() has finished the seek already if doSeek() reached EOS.
+            if (m_isSeeking) {
+                m_isSeeking = false;
+                m_timeOfOverlappingSeek = MediaTime::invalidTime();
+                invalidateCachedPosition();
+                // A looping element at its end would seek again from here.
+                if (!player->isLooping())
+                    timeChanged(MediaTime::invalidTime());
+            }
             return;
         }
     }
