@@ -197,6 +197,8 @@ private:
     ALWAYS_INLINE Damage& ensureDamageInLayerCoordinateSpace();
     inline void damageWholeLayer();
     void damageWholeLayerIncludingItsRectFromPreviousFrame();
+    void damageSubtreeIncludingItsRectsFromPreviousFrame();
+    void damageOverlapRegionFromPreviousFrame();
 #endif
 
     bool isVisible() const;

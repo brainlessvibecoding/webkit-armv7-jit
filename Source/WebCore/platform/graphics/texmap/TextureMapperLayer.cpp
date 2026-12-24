@@ -570,6 +570,26 @@ void TextureMapperLayer::damageWholeLayerIncludingItsRectFromPreviousFrame()
         m_damageInGlobalCoordinateSpace->add(*m_previousLayerRectInGlobalCoordinateSpace);
     }
 }
+
+void TextureMapperLayer::damageSubtreeIncludingItsRectsFromPreviousFrame()
+{
+    // The layer may have no visuals of its own, or its change may hide or uncover its descendants.
+    damageWholeLayerIncludingItsRectFromPreviousFrame();
+    damageOverlapRegionFromPreviousFrame();
+    for (auto* child : m_children)
+        child->damageSubtreeIncludingItsRectsFromPreviousFrame();
+}
+
+void TextureMapperLayer::damageOverlapRegionFromPreviousFrame()
+{
+    // Filters and masks paint outside of the layers' rects.
+    if (m_accumulatedOverlapRegionDamage.isEmpty())
+        return;
+
+    ASSERT(m_damageInGlobalCoordinateSpace);
+    m_damageInGlobalCoordinateSpace->add(m_accumulatedOverlapRegionDamage);
+    m_accumulatedOverlapRegionDamage = { };
+}
 #endif
 
 void TextureMapperLayer::paintSelf(TextureMapperPaintOptions& options)
@@ -1301,6 +1321,10 @@ void TextureMapperLayer::removeAllChildren()
 
 void TextureMapperLayer::setMaskLayer(TextureMapperLayer* maskLayer)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.maskLayer.get() != maskLayer)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     if (maskLayer) {
         maskLayer->m_effectTarget = m_isReplica ? m_effectTarget : *this;
         m_state.maskLayer = *maskLayer;
@@ -1320,6 +1344,10 @@ void TextureMapperLayer::setReplicaLayer(TextureMapperLayer* replicaLayer)
 
 void TextureMapperLayer::setBackdropLayer(TextureMapperLayer* backdropLayer)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.backdropLayer.get() != backdropLayer)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     if (backdropLayer) {
         backdropLayer->m_isBackdrop = true;
         backdropLayer->m_effectTarget = *this;
@@ -1330,6 +1358,10 @@ void TextureMapperLayer::setBackdropLayer(TextureMapperLayer* backdropLayer)
 
 void TextureMapperLayer::setBackdropFiltersRect(const FloatRoundedRect& backdropFiltersRect)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.backdropFiltersRect != backdropFiltersRect)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.backdropFiltersRect = backdropFiltersRect;
 }
 
@@ -1379,6 +1411,10 @@ void TextureMapperLayer::setChildrenTransform(const TransformationMatrix& childr
 
 void TextureMapperLayer::setContentsRect(const FloatRect& contentsRect)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.contentsRect != contentsRect)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.contentsRect = contentsRect;
 }
 
@@ -1394,16 +1430,28 @@ void TextureMapperLayer::setContentsTilePhase(const FloatSize& phase)
 
 void TextureMapperLayer::setContentsClippingRect(const FloatRoundedRect& contentsClippingRect)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.contentsClippingRect != contentsClippingRect)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.contentsClippingRect = contentsClippingRect;
 }
 
 void TextureMapperLayer::setContentsRectClipsDescendants(bool clips)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.contentsRectClipsDescendants != clips)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.contentsRectClipsDescendants = clips;
 }
 
 void TextureMapperLayer::setMasksToBounds(bool masksToBounds)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.masksToBounds != masksToBounds)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.masksToBounds = masksToBounds;
 }
 
@@ -1414,6 +1462,10 @@ void TextureMapperLayer::setDrawsContent(bool drawsContent)
 
 void TextureMapperLayer::setContentsVisible(bool contentsVisible)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.contentsVisible != contentsVisible)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.contentsVisible = contentsVisible;
 }
 
@@ -1424,6 +1476,10 @@ void TextureMapperLayer::setContentsOpaque(bool contentsOpaque)
 
 void TextureMapperLayer::setBackfaceVisibility(bool backfaceVisibility)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.backfaceVisibility != backfaceVisibility)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.backfaceVisibility = backfaceVisibility;
 }
 
@@ -1431,7 +1487,7 @@ void TextureMapperLayer::setOpacity(float opacity)
 {
 #if ENABLE(DAMAGE_TRACKING)
     if (m_damagePropagationEnabled && m_state.opacity != opacity)
-        damageWholeLayer();
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
 #endif
     m_state.opacity = opacity;
 }
@@ -1447,11 +1503,19 @@ void TextureMapperLayer::setSolidColor(const Color& color)
 
 void TextureMapperLayer::setBackgroundColor(const Color& color)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.backgroundColor != color)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.backgroundColor = color;
 }
 
 void TextureMapperLayer::setFilters(const FilterOperations& filters)
 {
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_state.filters != filters)
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
+#endif
     m_state.filters = filters;
 }
 
@@ -1508,13 +1572,17 @@ bool TextureMapperLayer::syncAnimations(MonotonicTime time)
     m_layerTransforms.localTransform = applicationResults.transform.value_or(m_state.transform);
 #if ENABLE(DAMAGE_TRACKING)
     if (m_damagePropagationEnabled && m_currentOpacity != applicationResults.opacity.value_or(m_state.opacity)) {
-        damageWholeLayer();
+        damageSubtreeIncludingItsRectsFromPreviousFrame();
         if (m_currentOpacity >= s_opacityVisibilityThreshold && applicationResults.opacity.value_or(m_state.opacity) < s_opacityVisibilityThreshold)
             m_collectDamageDespiteBeingInvisible = true;
     }
 #endif
     m_currentOpacity = applicationResults.opacity.value_or(m_state.opacity);
     m_currentFilters = applicationResults.filters.value_or(m_state.filters);
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && !hasFilters())
+        damageOverlapRegionFromPreviousFrame();
+#endif
 
 #if USE(COORDINATED_GRAPHICS)
     // Calculate localTransform 50ms in the future.
