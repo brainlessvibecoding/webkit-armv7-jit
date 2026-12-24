@@ -147,19 +147,13 @@ RiceBackend::RiceBackend(NetworkConnectionToWebProcess& connection)
 
 RiceBackend::~RiceBackend()
 {
-    auto streamIds = copyToVector(m_udpAddresses.keys());
+    Vector<unsigned> streamIds;
+    {
+        Locker locker { m_socketsLock };
+        streamIds = copyToVector(m_sockets.keys());
+    }
     for (auto streamId : streamIds)
         finalizeStream(streamId);
-
-    Locker locker { m_socketsLock };
-    while (!m_sockets.isEmpty()) {
-        auto socketData = m_sockets.takeFirst();
-        GRefPtr source = socketData.source;
-        if (!source)
-            continue;
-
-        g_source_destroy(source.get());
-    }
 }
 
 IPC::Connection* RiceBackend::messageSenderConnection() const
@@ -183,13 +177,15 @@ std::optional<SharedPreferencesForWebProcess> RiceBackend::sharedPreferencesForW
 GRefPtr<RiceSockets> RiceBackend::getSocketsForStream(unsigned streamId)
 {
     Locker locker { m_socketsLock };
-    return m_sockets.get(streamId).sockets;
+    auto it = m_sockets.find(streamId);
+    return it != m_sockets.end() ? it->value.sockets : nullptr;
 }
 
 GRefPtr<GSource> RiceBackend::getRecvSourceForStream(unsigned streamId)
 {
     Locker locker { m_socketsLock };
-    return m_sockets.get(streamId).source;
+    auto it = m_sockets.find(streamId);
+    return it != m_sockets.end() ? it->value.source : nullptr;
 }
 
 void RiceBackend::notifyIncomingData(unsigned streamId, WebCore::RTCIceProtocol protocol, String&& from, String&& to, WebCore::SharedMemory::Handle&& data)
@@ -323,12 +319,13 @@ void RiceBackend::finalizeStream(unsigned streamId)
         return true;
     });
 
+    SocketData data;
     {
         Locker locker { m_socketsLock };
-        auto data = m_sockets.take(streamId);
-        if (data.source)
-            g_source_destroy(data.source.get());
+        data = m_sockets.take(streamId);
     }
+    if (data.source)
+        g_source_destroy(data.source.get());
 }
 
 bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
@@ -356,6 +353,31 @@ bool RiceBackend::receiveData(unsigned streamId, RiceSockets* sockets)
     return true;
 }
 
+GRefPtr<RiceTcpListener> RiceBackend::listenForTcpConnections(unsigned streamId, const RiceAddress* address)
+{
+    auto recvData = createRecvSourceData();
+    recvData->backend = this;
+    recvData->streamId = streamId;
+    auto listener = adoptGRef(rice_tcp_listen(address, [](RiceTcpSocket* socket, void* userData) {
+        auto recvData = reinterpret_cast<RecvSourceData*>(userData);
+        RefPtr backend = recvData->backend.get();
+        if (!backend)
+            return;
+
+        auto sockets = backend->getSocketsForStream(recvData->streamId);
+        if (!sockets)
+            return;
+
+        rice_sockets_add_tcp(sockets.get(), socket);
+        backend->configureSockets();
+    }, recvData, reinterpret_cast<RiceIoDestroy>(destroyRecvSourceData)));
+
+    // rice-io takes ownership of the data only when it succeeds.
+    if (!listener)
+        destroyRecvSourceData(recvData);
+    return listener;
+}
+
 void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identifier, unsigned streamId, unsigned minRtpPort, unsigned maxRtpPort, GatherSocketAddressesCallback&& completionHandler)
 {
     HashMap<std::pair<String, RTCIceProtocol>, String> gatheredAddresses;
@@ -374,6 +396,7 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
     }, recvData2, reinterpret_cast<GDestroyNotify>(destroyRecvSourceData)));
 
     Vector<GUniquePtr<RiceAddress>> udpAddresses;
+    Vector<GRefPtr<RiceTcpListener>> tcpListeners;
 
     size_t totalInterfaces = 0;
     auto interfaces = rice_interfaces(&totalInterfaces);
@@ -402,44 +425,21 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
             udpAddresses.append(WTF::move(localAddress));
             rice_sockets_add_udp(sockets.get(), socket);
         }
-        {
-            auto recvData = createRecvSourceData();
-            recvData->backend = this;
-            recvData->streamId = streamId;
-            auto tcpListener = adoptGRef(rice_tcp_listen(interfaceAddresses[i], [](RiceTcpSocket* socket, void* userData) {
-                auto recvData = reinterpret_cast<RecvSourceData*>(userData);
-                RefPtr backend = recvData->backend.get();
-                if (!backend)
-                    return;
-                auto sockets = backend->getSocketsForStream(recvData->streamId);
-                rice_sockets_add_tcp(sockets.get(), socket);
-                backend->configureSockets();
-            }, recvData, reinterpret_cast<RiceIoDestroy>(destroyRecvSourceData)));
-
+        if (auto tcpListener = listenForTcpConnections(streamId, interfaceAddresses[i])) {
             GUniquePtr<RiceAddress> localAddress(rice_tcp_listener_local_addr(tcpListener.get()));
             turnAddresses.append({ riceAddressToString(localAddress.get()).convertToLowercaseWithoutLocale(), WebCore::RTCIceProtocol::Tcp });
-            m_tcpListeners.append(WTF::move(tcpListener));
+            tcpListeners.append(WTF::move(tcpListener));
         }
 
-        auto recvData = createRecvSourceData();
-        recvData->backend = this;
-        recvData->streamId = streamId;
-        auto tcpListener = adoptGRef(rice_tcp_listen(interfaceAddresses[i], [](RiceTcpSocket* socket, void* userData) {
-            auto recvData = reinterpret_cast<RecvSourceData*>(userData);
-            RefPtr backend = recvData->backend.get();
-            if (!backend)
-                return;
-            auto sockets = backend->getSocketsForStream(recvData->streamId);
-            rice_sockets_add_tcp(sockets.get(), socket);
-            backend->configureSockets();
-        }, recvData, reinterpret_cast<RiceIoDestroy>(destroyRecvSourceData)));
-
-        GUniquePtr<RiceAddress> tcpListenerLocalAddress(rice_tcp_listener_local_addr(tcpListener.get()));
-        gatheredAddresses.add({ riceAddressToString(tcpListenerLocalAddress.get()).convertToLowercaseWithoutLocale(), WebCore::RTCIceProtocol::Tcp }, name);
-        m_tcpListeners.append(WTF::move(tcpListener));
+        if (auto tcpListener = listenForTcpConnections(streamId, interfaceAddresses[i])) {
+            GUniquePtr<RiceAddress> localAddress(rice_tcp_listener_local_addr(tcpListener.get()));
+            gatheredAddresses.add({ riceAddressToString(localAddress.get()).convertToLowercaseWithoutLocale(), WebCore::RTCIceProtocol::Tcp }, name);
+            tcpListeners.append(WTF::move(tcpListener));
+        }
     }
 
-    rice_addresses_free(interfaces, totalInterfaces);
+    if (interfaces)
+        rice_addresses_free(interfaces, totalInterfaces);
 
     auto source = recvSourceNew();
     auto recvData = createRecvSourceData();
@@ -471,7 +471,7 @@ void RiceBackend::gatherSocketAddresses(ScriptExecutionContextIdentifier identif
 
     {
         Locker locker { m_socketsLock };
-        m_sockets.add(streamId, SocketData { WTF::move(sockets), source });
+        m_sockets.add(streamId, SocketData { WTF::move(sockets), source, WTF::move(tcpListeners) });
     }
     g_source_attach(source.get(), m_runLoop->mainContext());
     m_udpAddresses.add(streamId, WTF::move(udpAddresses));
@@ -555,6 +555,9 @@ void RiceBackend::removeSocket(unsigned streamId, unsigned componentId, WebCore:
     GUniquePtr<RiceAddress> localAddress(riceAddressFromString(from));
     GUniquePtr<RiceAddress> remoteAddress(riceAddressFromString(to));
     auto sockets = getSocketsForStream(streamId);
+    if (!sockets)
+        return;
+
     rice_sockets_remove_tcp(sockets.get(), localAddress.get(), remoteAddress.get());
     m_tcpAddresses.removeIf([&](auto& item) -> bool {
         auto& [key, addresses] = item;
