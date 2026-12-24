@@ -609,8 +609,101 @@ void TextureMapper::drawTextureFragment(const BitmapTexture& sourceTexture, cons
 }
 #endif
 
+bool TextureMapper::shouldApplyRoundedRectClip()
+{
+    return clipStack().isRoundedRectClipEnabled() && m_roundedRectClipPart != RoundedRectClipPart::Inside;
+}
+
+void TextureMapper::drawPartsOfRoundedRectClip(const FloatRect& rect, const TransformationMatrix& modelViewMatrix, NOESCAPE const Function<void()>& drawFunction)
+{
+    // The clip shader is several times slower than a plain copy, and it needs blending. Only the pixels of the
+    // rounded corners need it, the scissor box cuts the rest of the edges.
+    IntRect drawnRect = clipStack().current().scissorBox;
+    if (modelViewMatrix.isAffine()) {
+        auto quadBox = modelViewMatrix.mapQuad(rect).enclosingBoundingBox();
+        quadBox.inflate(1);
+        drawnRect.intersect(quadBox);
+    }
+
+    Vector<IntRect, 4> corners;
+    for (auto& corner : clipStack().roundedRectCorners()) {
+        auto drawnCorner = intersection(corner, drawnRect);
+        if (!drawnCorner.isEmpty())
+            corners.append(drawnCorner);
+    }
+
+    if (corners.isEmpty()) {
+        SetForScope part(m_roundedRectClipPart, RoundedRectClipPart::Inside);
+        drawFunction();
+        return;
+    }
+
+    // Cut the drawn rect into rows at the edges of the corners, and each row into the corners and what is between them.
+    Vector<int, 8> rowEdges { drawnRect.y(), drawnRect.maxY() };
+    for (auto& corner : corners) {
+        rowEdges.append(corner.y());
+        rowEdges.append(corner.maxY());
+    }
+    std::ranges::sort(rowEdges);
+    std::ranges::sort(corners, { }, &IntRect::x);
+
+    Vector<std::pair<IntRect, RoundedRectClipPart>, 9> parts;
+    uint64_t insideArea = 0;
+    for (size_t i = 0; i + 1 < rowEdges.size(); ++i) {
+        int y = rowEdges[i];
+        int height = rowEdges[i + 1] - y;
+        if (!height)
+            continue;
+
+        int x = drawnRect.x();
+        auto appendInside = [&](int maxX) {
+            if (maxX <= x)
+                return;
+            parts.append({ IntRect(x, y, maxX - x, height), RoundedRectClipPart::Inside });
+            insideArea += static_cast<uint64_t>(maxX - x) * height;
+        };
+        for (auto& corner : corners) {
+            if (corner.y() > y || corner.maxY() <= y)
+                continue;
+            appendInside(corner.x());
+            int cornerX = std::max(x, corner.x());
+            if (corner.maxX() > cornerX) {
+                parts.append({ IntRect(cornerX, y, corner.maxX() - cornerX, height), RoundedRectClipPart::Corners });
+                x = corner.maxX();
+            }
+        }
+        appendInside(drawnRect.maxX());
+    }
+
+    // Not worth the draws for small or complicated shapes.
+    static constexpr size_t maximumParts = 9;
+    static constexpr uint64_t minimumInsideArea = 64 * 64;
+    if (parts.size() > maximumParts || insideArea < minimumInsideArea) {
+        SetForScope part(m_roundedRectClipPart, RoundedRectClipPart::Corners);
+        drawFunction();
+        return;
+    }
+
+    for (auto& [partRect, clipPart] : parts) {
+        SetForScope part(m_roundedRectClipPart, clipPart);
+        clipStack().push();
+        clipStack().intersect(partRect);
+        clipStack().applyIfNeeded();
+        drawFunction();
+        clipStack().pop();
+    }
+    clipStack().applyIfNeeded();
+}
+
 void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, AllEdgesExposed allEdgesExposed)
 {
+    if (clipStack().isRoundedRectClipEnabled() && !m_roundedRectClipPart) {
+        drawPartsOfRoundedRectClip(targetRect, modelViewMatrix, [&] {
+            drawTexture(texture, flags, targetRect, modelViewMatrix, opacity, allEdgesExposed);
+        });
+        return;
+    }
+
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options;
@@ -637,7 +730,7 @@ void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> fl
     if (useAntialiasing || opacity < 1)
         flags.add(TextureMapperFlags::ShouldBlend);
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+    if (shouldApplyRoundedRectClip()) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         flags.add(TextureMapperFlags::ShouldBlend);
     }
@@ -650,7 +743,7 @@ void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> fl
     if (filter)
         prepareFilterProgram(program.get(), *filter.get());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (shouldApplyRoundedRectClip())
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     if (m_uvClampMax && m_uvClampTexelSize) {
@@ -684,6 +777,13 @@ static void prepareTransformationMatrixWithFlags(TransformationMatrix& patternTr
 
 void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, std::optional<GLuint> alphaPlane, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+    if (clipStack().isRoundedRectClipEnabled() && !m_roundedRectClipPart) {
+        drawPartsOfRoundedRectClip(targetRect, modelViewMatrix, [&] {
+            drawTexturePlanarYUV(textures, yuvToRgbMatrix, flags, targetRect, modelViewMatrix, opacity, alphaPlane, transferFunction, allEdgesExposed);
+        });
+        return;
+    }
+
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = alphaPlane ? TextureMapperShaderProgram::TextureYUVA : TextureMapperShaderProgram::TextureYUV;
@@ -708,7 +808,7 @@ void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, 
     if (useAntialiasing || opacity < 1)
         flags.add(TextureMapperFlags::ShouldBlend);
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+    if (shouldApplyRoundedRectClip()) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         flags.add(TextureMapperFlags::ShouldBlend);
     }
@@ -721,7 +821,7 @@ void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, 
     if (filter)
         prepareFilterProgram(program.get(), *filter.get());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (shouldApplyRoundedRectClip())
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     Vector<std::pair<GLuint, GLuint> > texturesAndSamplers = {
@@ -740,6 +840,13 @@ void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, 
 
 void TextureMapper::drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textures, bool uvReversed, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+    if (clipStack().isRoundedRectClipEnabled() && !m_roundedRectClipPart) {
+        drawPartsOfRoundedRectClip(targetRect, modelViewMatrix, [&] {
+            drawTextureSemiPlanarYUV(textures, uvReversed, yuvToRgbMatrix, flags, targetRect, modelViewMatrix, opacity, transferFunction, allEdgesExposed);
+        });
+        return;
+    }
+
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = uvReversed ?
@@ -765,7 +872,7 @@ void TextureMapper::drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textur
     if (useAntialiasing || opacity < 1)
         flags.add(TextureMapperFlags::ShouldBlend);
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+    if (shouldApplyRoundedRectClip()) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         flags.add(TextureMapperFlags::ShouldBlend);
     }
@@ -775,7 +882,7 @@ void TextureMapper::drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textur
     if (filter)
         prepareFilterProgram(program.get(), *filter.get());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (shouldApplyRoundedRectClip())
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     Vector<std::pair<GLuint, GLuint> > texturesAndSamplers = {
@@ -790,6 +897,13 @@ void TextureMapper::drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textur
 
 void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+    if (clipStack().isRoundedRectClipEnabled() && !m_roundedRectClipPart) {
+        drawPartsOfRoundedRectClip(targetRect, modelViewMatrix, [&] {
+            drawTexturePackedYUV(texture, yuvToRgbMatrix, flags, targetRect, modelViewMatrix, opacity, transferFunction, allEdgesExposed);
+        });
+        return;
+    }
+
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::TexturePackedYUV;
@@ -814,7 +928,7 @@ void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloa
     if (useAntialiasing || opacity < 1)
         flags.add(TextureMapperFlags::ShouldBlend);
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+    if (shouldApplyRoundedRectClip()) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         flags.add(TextureMapperFlags::ShouldBlend);
     }
@@ -824,7 +938,7 @@ void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloa
     if (filter)
         prepareFilterProgram(program.get(), *filter.get());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (shouldApplyRoundedRectClip())
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     Vector<std::pair<GLuint, GLuint> > texturesAndSamplers = {
@@ -838,6 +952,13 @@ void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloa
 
 void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMatrix& matrix, const Color& color, bool isBlendingAllowed)
 {
+    if (clipStack().isRoundedRectClipEnabled() && !m_roundedRectClipPart) {
+        drawPartsOfRoundedRectClip(rect, matrix, [&] {
+            drawSolidColor(rect, matrix, color, isBlendingAllowed);
+        });
+        return;
+    }
+
     OptionSet<TextureMapperFlags> flags;
     TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::SolidColor;
     if (!matrix.mapQuad(rect).isRectilinear()) {
@@ -847,7 +968,7 @@ void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMa
             flags.add(TextureMapperFlags::ShouldBlend);
     }
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+    if (shouldApplyRoundedRectClip()) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         if (isBlendingAllowed)
             flags.add(TextureMapperFlags::ShouldBlend);
@@ -856,7 +977,7 @@ void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMa
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
     glUseProgram(program->programID());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (shouldApplyRoundedRectClip())
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     auto [r, g, b, a] = premultiplied(color.toColorTypeLossy<SRGBA<float>>()).resolved();
@@ -1426,7 +1547,23 @@ bool TextureMapper::beginRoundedRectClip(const TransformationMatrix& modelViewMa
     FloatQuad quad = modelViewMatrix.projectQuad(targetRect.rect());
     IntRect rect = quad.enclosingBoundingBox();
 
-    clipStack().addRoundedRect(targetRect, modelViewMatrix.inverse().value());
+    std::array<IntRect, 4> corners;
+    if (modelViewMatrix.isAffine() && quad.isRectilinear()) {
+        // The shader takes the pixels whose center is inside the rect. With these as the scissor box, only the
+        // corners need the shader.
+        auto box = quad.boundingBox();
+        IntPoint minPoint(clampToInteger(std::ceil(box.x() - 0.5f)), clampToInteger(std::ceil(box.y() - 0.5f)));
+        IntPoint maxPoint(clampToInteger(std::ceil(box.maxX() - 0.5f)), clampToInteger(std::ceil(box.maxY() - 0.5f)));
+        rect.intersect(IntRect(minPoint, maxPoint - minPoint));
+
+        const std::array<FloatRect, 4> cornerRects { targetRect.topLeftCorner(), targetRect.topRightCorner(), targetRect.bottomLeftCorner(), targetRect.bottomRightCorner() };
+        std::ranges::transform(cornerRects, corners.begin(), [&](auto& corner) {
+            return corner.isEmpty() ? IntRect() : intersection(modelViewMatrix.projectQuad(corner).enclosingBoundingBox(), rect);
+        });
+    } else
+        corners[0] = rect;
+
+    clipStack().addRoundedRect(targetRect, modelViewMatrix.inverse().value(), corners);
     clipStack().intersect(rect);
     clipStack().applyIfNeeded();
 

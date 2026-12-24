@@ -64,7 +64,7 @@ void ClipStack::setStencilIndex(int stencilIndex)
     clipStateDirty = true;
 }
 
-void ClipStack::addRoundedRect(const FloatRoundedRect& roundedRect, const TransformationMatrix& matrix)
+void ClipStack::addRoundedRect(const FloatRoundedRect& roundedRect, const TransformationMatrix& matrix, const std::array<IntRect, 4>& corners)
 {
     if (clipState.roundedRectCount >= s_roundedRectMaxClips)
         return;
@@ -91,6 +91,8 @@ void ClipStack::addRoundedRect(const FloatRoundedRect& roundedRect, const Transf
     // Copy the TransformationMatrix components to the appropriate position in the array.
     basePosition = clipState.roundedRectCount * s_roundedRectInverseTransformComponentsPerRect;
     memcpySpan(m_roundedRectInverseTransformComponents.mutableSpan().subspan(basePosition), std::span<const float, 16> { matrix.toColumnMajorFloatArray() }.first(s_roundedRectInverseTransformComponentsPerRect));
+
+    std::ranges::copy(corners, m_roundedRectCorners.begin() + 4 * clipState.roundedRectCount);
 
     clipState.roundedRectCount++;
 }

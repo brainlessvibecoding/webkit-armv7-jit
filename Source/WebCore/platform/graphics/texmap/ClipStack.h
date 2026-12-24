@@ -25,6 +25,8 @@
 #include "IntRect.h"
 #include "IntSize.h"
 #include "TransformationMatrix.h"
+#include <array>
+#include <span>
 #include <wtf/Vector.h>
 
 namespace WebCore {
@@ -73,7 +75,9 @@ public:
     void setStencilIndex(int);
     int getStencilIndex() const { return clipState.stencilIndex; }
 
-    void addRoundedRect(const FloatRoundedRect&, const TransformationMatrix&);
+    void addRoundedRect(const FloatRoundedRect&, const TransformationMatrix& inverseTransform, const std::array<IntRect, 4>& corners);
+    // The pixels that the rounded corners touch, four rects for each rounded rect, some of them may be empty.
+    std::span<const IntRect> roundedRectCorners() const { return std::span { m_roundedRectCorners }.first(4 * clipState.roundedRectCount); }
     const float* roundedRectComponents() const { return m_roundedRectComponents.span().data(); }
     const float* roundedRectInverseTransformComponents() const { return m_roundedRectInverseTransformComponents.span().data(); }
     unsigned roundedRectCount() const { return clipState.roundedRectCount; }
@@ -93,6 +97,7 @@ private:
     YAxisMode yAxisMode { YAxisMode::Default };
     Vector<float, s_roundedRectComponentsArraySize> m_roundedRectComponents;
     Vector<float, s_roundedRectInverseTransformComponentsArraySize> m_roundedRectInverseTransformComponents;
+    std::array<IntRect, 4 * s_roundedRectMaxClips> m_roundedRectCorners;
 };
 
 } // namespace WebCore

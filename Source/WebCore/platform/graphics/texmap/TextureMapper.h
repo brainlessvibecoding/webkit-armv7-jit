@@ -31,6 +31,7 @@
 #include "TextureMapperGPUBuffer.h"
 #include "TransformationMatrix.h"
 #include <array>
+#include <wtf/Function.h>
 #include <wtf/OptionSet.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
@@ -140,6 +141,8 @@ private:
 
     bool beginScissorClip(const TransformationMatrix&, const FloatRect&);
     bool beginRoundedRectClip(const TransformationMatrix&, const FloatRoundedRect&);
+    bool shouldApplyRoundedRectClip();
+    void drawPartsOfRoundedRectClip(const FloatRect&, const TransformationMatrix&, NOESCAPE const Function<void()>&);
     void bindDefaultSurface();
     ClipStack& clipStack();
     TextureMapperGLData& data() const { return *m_data; }
@@ -153,6 +156,9 @@ private:
     std::optional<FloatSize> m_uvClampTexelSize;
     TextureMapperGLData* m_data;
     ClipStack m_clipStack;
+    enum class RoundedRectClipPart : bool { Corners, Inside };
+    // Set while a draw is repeated for the parts of the rounded rect clips.
+    std::optional<RoundedRectClipPart> m_roundedRectClipPart;
 #if ENABLE(DAMAGE_TRACKING)
     std::optional<Damage> m_damage;
 #endif
