@@ -906,7 +906,7 @@ void webkitGstWebRTCIceAgentRetireRiceStream(WebKitGstIceAgent* agent, const Web
 {
     // The peer selects the new pair a bit later than we do, or its last packets are still on the way.
     static constexpr auto delay = 5_s;
-    agent->priv->runLoop->dispatchAfter(delay, [weakAgent = GThreadSafeWeakPtr(agent), weakStream = GThreadSafeWeakPtr(WEBKIT_GST_WEBRTC_ICE_STREAM(stream)), riceStreamId] {
+    agent->priv->runLoop->dispatchAfter(delay, [weakAgent = GThreadSafeWeakPtr(agent), weakStream = GThreadSafeWeakPtr(WEBKIT_GST_WEBRTC_ICE_STREAM(stream)), riceStreamId]() mutable {
         if (auto stream = weakStream.get())
             webkitGstWebRTCIceStreamForgetRiceStream(stream.get(), riceStreamId);
         if (auto agent = weakAgent.get())
