@@ -44,14 +44,20 @@ RealtimeIncomingSourceGStreamer::RealtimeIncomingSourceGStreamer(const CaptureDe
 
 bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
 {
-    ASSERT(!m_bin);
-    if (m_bin) [[unlikely]] {
-        GST_ERROR_OBJECT(m_bin.get(), "Calling setBin twice on the same incoming source instance is not allowed");
+    if (m_bin == bin)
         return false;
+
+    // The peer started another stream for the same track, with its own SSRC and webrtcbin pad.
+    if (m_bin) {
+        GST_DEBUG_OBJECT(m_bin.get(), "Replaced by %" GST_PTR_FORMAT, bin.get());
+        tearDown();
     }
 
     m_bin = WTF::move(bin);
-    m_sink = adoptGRef(gst_bin_get_by_name(GST_BIN_CAST(m_bin.get()), "sink"));
+    {
+        Locker locker { m_sinkLock };
+        m_sink = adoptGRef(gst_bin_get_by_name(GST_BIN_CAST(m_bin.get()), "sink"));
+    }
     g_object_set(m_sink.get(), "signal-handoffs", TRUE, nullptr);
 
     auto handoffCallback = G_CALLBACK(+[](GstElement*, GstBuffer* buffer, GstPad* pad, gpointer userData) {
@@ -69,11 +75,11 @@ bool RealtimeIncomingSourceGStreamer::setBin(GRefPtr<GstElement>&& bin)
     g_signal_connect(m_sink.get(), "handoff", handoffCallback, this);
 
     auto sinkPad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
-    m_sinkPadProbeId = gst_pad_add_probe(sinkPad.get(), static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM), reinterpret_cast<GstPadProbeCallback>(+[](GstPad*, GstPadProbeInfo* info, gpointer userData) -> GstPadProbeReturn {
+    m_sinkPadProbeId = gst_pad_add_probe(sinkPad.get(), static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM), reinterpret_cast<GstPadProbeCallback>(+[](GstPad* pad, GstPadProbeInfo* info, gpointer userData) -> GstPadProbeReturn {
         auto self = reinterpret_cast<RealtimeIncomingSourceGStreamer*>(userData);
         if (info->type & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
             GRefPtr event = GST_PAD_PROBE_INFO_EVENT(info);
-            return self->handleDownstreamEvent(WTF::move(event));
+            return self->handleDownstreamEvent(adoptGRef(gst_pad_get_parent_element(pad)), WTF::move(event));
         }
 
         auto query = GST_PAD_PROBE_INFO_QUERY(info);
@@ -97,7 +103,10 @@ void RealtimeIncomingSourceGStreamer::tearDown()
     gst_pad_remove_probe(sinkPad.get(), m_sinkPadProbeId);
     g_signal_handlers_disconnect_by_data(m_sink.get(), this);
 
-    m_sink = nullptr;
+    {
+        Locker locker { m_sinkLock };
+        m_sink = nullptr;
+    }
     m_bin = nullptr;
 }
 
@@ -140,29 +149,37 @@ void RealtimeIncomingSourceGStreamer::forEachClient(Function<void(GstElement*)>&
         applyFunction(client.get());
 }
 
+GRefPtr<GstElement> RealtimeIncomingSourceGStreamer::sink() const
+{
+    Locker locker { m_sinkLock };
+    return m_sink;
+}
+
 void RealtimeIncomingSourceGStreamer::handleUpstreamEvent(GRefPtr<GstEvent>&& event)
 {
-    if (!m_bin)
+    auto sink = this->sink();
+    if (!sink)
         return;
 
-    GST_DEBUG_OBJECT(m_bin.get(), "Handling %" GST_PTR_FORMAT, event.get());
-    auto pad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
+    GST_DEBUG_OBJECT(sink.get(), "Handling %" GST_PTR_FORMAT, event.get());
+    auto pad = adoptGRef(gst_element_get_static_pad(sink.get(), "sink"));
     gst_pad_push_event(pad.get(), event.leakRef());
 }
 
 bool RealtimeIncomingSourceGStreamer::handleUpstreamQuery(GstQuery* query)
 {
-    if (!m_bin)
+    auto sink = this->sink();
+    if (!sink)
         return false;
 
-    GST_DEBUG_OBJECT(m_bin.get(), "Handling %" GST_PTR_FORMAT, query);
-    auto pad = adoptGRef(gst_element_get_static_pad(m_sink.get(), "sink"));
+    GST_DEBUG_OBJECT(sink.get(), "Handling %" GST_PTR_FORMAT, query);
+    auto pad = adoptGRef(gst_element_get_static_pad(sink.get(), "sink"));
     return gst_pad_peer_query(pad.get(), query);
 }
 
-GstPadProbeReturn RealtimeIncomingSourceGStreamer::handleDownstreamEvent(GRefPtr<GstEvent>&& event)
+GstPadProbeReturn RealtimeIncomingSourceGStreamer::handleDownstreamEvent(GRefPtr<GstElement>&& sink, GRefPtr<GstEvent>&& event)
 {
-    if (!m_sink) [[unlikely]]
+    if (!sink) [[unlikely]]
         return GST_PAD_PROBE_REMOVE;
 
     switch (GST_EVENT_TYPE(event.get())) {
@@ -173,9 +190,9 @@ GstPadProbeReturn RealtimeIncomingSourceGStreamer::handleDownstreamEvent(GRefPtr
         return GST_PAD_PROBE_OK;
     case GST_EVENT_LATENCY: {
         GstClockTime minLatency, maxLatency;
-        if (gst_base_sink_query_latency(GST_BASE_SINK(m_sink.get()), nullptr, nullptr, &minLatency, &maxLatency)) {
+        if (gst_base_sink_query_latency(GST_BASE_SINK(sink.get()), nullptr, nullptr, &minLatency, &maxLatency)) {
             forEachClient([&](auto* appsrc) {
-                GST_DEBUG_OBJECT(m_sink.get(), "Setting client latency to min %" GST_TIME_FORMAT " max %" GST_TIME_FORMAT, GST_TIME_ARGS(minLatency), GST_TIME_ARGS(maxLatency));
+                GST_DEBUG_OBJECT(sink.get(), "Setting client latency to min %" GST_TIME_FORMAT " max %" GST_TIME_FORMAT, GST_TIME_ARGS(minLatency), GST_TIME_ARGS(maxLatency));
                 g_object_set(appsrc, "min-latency", minLatency, "max-latency", maxLatency, nullptr);
             });
         }
@@ -198,7 +215,7 @@ GstPadProbeReturn RealtimeIncomingSourceGStreamer::handleDownstreamEvent(GRefPtr
 
     forEachClient([&](auto* appsrc) {
         auto pad = adoptGRef(gst_element_get_static_pad(appsrc, "src"));
-        GST_DEBUG_OBJECT(m_sink.get(), "Forwarding event %" GST_PTR_FORMAT " to client %" GST_PTR_FORMAT, event.get(), appsrc);
+        GST_DEBUG_OBJECT(sink.get(), "Forwarding event %" GST_PTR_FORMAT " to client %" GST_PTR_FORMAT, event.get(), appsrc);
         gst_pad_push_event(pad.get(), event.ref());
     });
 

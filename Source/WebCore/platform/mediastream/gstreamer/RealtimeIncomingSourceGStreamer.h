@@ -41,7 +41,7 @@ public:
 
     void handleUpstreamEvent(GRefPtr<GstEvent>&&);
     bool handleUpstreamQuery(GstQuery*);
-    GstPadProbeReturn handleDownstreamEvent(GRefPtr<GstEvent>&&);
+    GstPadProbeReturn handleDownstreamEvent(GRefPtr<GstElement>&&, GRefPtr<GstEvent>&&);
 
 protected:
     RealtimeIncomingSourceGStreamer(const CaptureDevice&);
@@ -53,8 +53,11 @@ private:
     virtual void dispatchSample(GRefPtr<GstSample>&&) = 0;
 
     void forEachClient(Function<void(GstElement*)>&&);
+    GRefPtr<GstElement> sink() const;
 
     GRefPtr<GstElement> m_bin;
+    // Changes on the main thread only, the streaming threads of the clients use it as well.
+    mutable Lock m_sinkLock;
     GRefPtr<GstElement> m_sink;
     unsigned long m_sinkPadProbeId;
     Lock m_clientLock;
