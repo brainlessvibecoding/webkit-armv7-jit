@@ -213,7 +213,7 @@ unsigned GStreamerRTPPacketizer::currentSequenceNumberOffset() const
 
 void GStreamerRTPPacketizer::setSequenceNumberOffset(unsigned number)
 {
-    g_object_set(m_payloader.get(), "seqnum-offset", G_TYPE_UINT, number, nullptr);
+    g_object_set(m_payloader.get(), "seqnum-offset", static_cast<int>(number), nullptr);
 }
 
 struct ExtensionIdHolder {
