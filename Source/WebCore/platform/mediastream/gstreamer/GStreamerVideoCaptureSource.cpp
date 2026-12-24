@@ -174,6 +174,10 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
 GStreamerVideoCaptureSource::~GStreamerVideoCaptureSource()
 {
     m_capturer->removeObserver(*this);
+
+    auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
+    singleton.unregisterCapturer(*m_capturer);
+
     if (!m_capturer->pipeline())
         return;
     m_capturer->stop();
@@ -182,9 +186,6 @@ GStreamerVideoCaptureSource::~GStreamerVideoCaptureSource()
         auto& manager = GStreamerDisplayCaptureDeviceManager::singleton();
         manager.stopSource(persistentID());
     }
-
-    auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
-    singleton.unregisterCapturer(*m_capturer);
 }
 
 void GStreamerVideoCaptureSource::settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag> settings)
