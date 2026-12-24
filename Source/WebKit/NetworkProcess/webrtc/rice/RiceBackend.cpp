@@ -158,6 +158,10 @@ RiceBackend::~RiceBackend()
     }
     for (auto streamId : streamIds)
         finalizeStream(streamId);
+
+    m_runLoop->dispatch([] {
+        RunLoop::currentSingleton().stop();
+    });
 }
 
 IPC::Connection* RiceBackend::messageSenderConnection() const

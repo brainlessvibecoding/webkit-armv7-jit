@@ -83,6 +83,12 @@ typedef struct _WebKitGstIceAgentPrivate {
 
         for (const auto& [sessionId, stream] : streams)
             iceBackend->finalizeStream(stream->stream->stream_id);
+
+        if (runLoop) {
+            runLoop->dispatch([] {
+                RunLoop::currentSingleton().stop();
+            });
+        }
     }
 
     RefPtr<RiceBackendClient> backendClient;
