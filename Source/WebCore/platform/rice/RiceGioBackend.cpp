@@ -24,6 +24,7 @@
 #if USE(GSTREAMER_WEBRTC) && USE(LIBRICE)
 
 #include "RiceUtilities.h"
+#include <cmath>
 #include <gst/gst.h>
 #include <rice-proto.h>
 #include <wtf/MonotonicTime.h>
@@ -89,7 +90,7 @@ static gboolean agentSourcePrepare(GSource* base, gint* timeout)
                 break;
             }
             if (timeout) {
-                *timeout = static_cast<int>(delta.milliseconds());
+                *timeout = std::max(0, static_cast<int>(std::ceil(delta.milliseconds())));
                 GST_TRACE_OBJECT(iceAgent.get(), "Waiting for %d ms", *timeout);
             }
             break;
