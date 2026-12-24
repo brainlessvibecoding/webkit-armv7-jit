@@ -323,7 +323,7 @@ static void bindPulse(Vector<CString>& args)
     // Pulseaudio service ran as system daemon, allows multi-user setups
     if (!usesNamedPulseSocket) {
         bindIfExists(args, "/run/pulse", BindFlags::ReadWrite);
-        hasPulseServer |= g_file_test("/run/pulse", G_FILE_TEST_IS_DIR);
+        hasPulseServer |= g_file_test("/run/pulse/native", G_FILE_TEST_EXISTS);
     }
 
     // This is the ultimate fallback to raw ALSA, which gives access to every microphone. Leave it out
