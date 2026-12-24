@@ -362,7 +362,7 @@ void LayerTreeHost::pauseRendering()
     m_compositor->releaseBackingStores();
     // So does everything Skia keeps for painting them again: atlases and buffers included, since they are rebuilt
     // for the full repaint anyway.
-    PlatformDisplay::sharedDisplay().skiaReleaseUnusedResources(WTF::Critical::Yes);
+    m_skiaPaintingEngine->releaseUnusedResources(WTF::Critical::Yes);
     m_compositor->suspend();
 }
 

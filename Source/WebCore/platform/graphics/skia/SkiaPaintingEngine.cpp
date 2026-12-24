@@ -78,6 +78,21 @@ SkiaPaintingEngine::SkiaPaintingEngine()
 
 SkiaPaintingEngine::~SkiaPaintingEngine() = default;
 
+void SkiaPaintingEngine::releaseUnusedResources(WTF::Critical critical)
+{
+    // Each GPU painting thread has a Skia context of its own, which only that thread may use. With more than one
+    // worker, an idle one may take more than one of these tasks and another none, whose resources then wait for
+    // the next release.
+    if (m_workerPool && canPerformAcceleratedRendering()) {
+        for (unsigned i = 0; i < numberOfGPUPaintingThreads(); ++i) {
+            m_workerPool->postTask([critical] {
+                PlatformDisplay::sharedDisplay().skiaReleaseUnusedResources(critical);
+            });
+        }
+    }
+    PlatformDisplay::sharedDisplay().skiaReleaseUnusedResources(critical);
+}
+
 std::unique_ptr<SkiaPaintingEngine> SkiaPaintingEngine::create()
 {
     return makeUnique<SkiaPaintingEngine>();
