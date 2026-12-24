@@ -356,7 +356,9 @@ public:
     {
         RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
 
-        load32(setupArmAddress(address), scratch);
+        // The exact address, not setupArmAddress(), which can return an offset from what the register holds.
+        move(TrustedImmPtr(address.m_ptr), addressTempRegister);
+        m_assembler.ldr(scratch, addressTempRegister, ARMThumbImmediate::makeUInt12(0));
         ARMThumbImmediate armImm = ARMThumbImmediate::makeEncodedImm(imm.m_value);
         if (armImm.isValid())
             m_assembler.add_S(scratch, scratch, armImm);
@@ -951,7 +953,8 @@ public:
 
     void sub32(TrustedImm32 imm, RegisterID src, RegisterID dest)
     {
-        ARMThumbImmediate armImm = ARMThumbImmediate::makeUInt12OrEncodedImm(imm.m_value);
+        // RSB has no form with a plain 12-bit immediate.
+        ARMThumbImmediate armImm = ARMThumbImmediate::makeEncodedImm(imm.m_value);
         if (armImm.isValid())
             m_assembler.sub(dest, armImm, src);
         else {
@@ -3745,7 +3748,7 @@ public:
                 m_assembler.clz(dest, op1);
                 m_assembler.lsr(dest, dest, 5);
             } else {
-                m_assembler.eor(dest, op1, op2);
+                m_assembler.ARM_and(dest, op1, op2);
                 m_assembler.clz(dest, dest);
                 m_assembler.lsr(dest, dest, 5);
             }
@@ -3757,7 +3760,7 @@ public:
                 m_assembler.lsr(dest, dest, 5);
                 m_assembler.eor(dest, dest, ARMThumbImmediate::makeEncodedImm(1));
             } else {
-                m_assembler.eor(dest, op1, op2);
+                m_assembler.ARM_and(dest, op1, op2);
                 m_assembler.clz(dest, dest);
                 m_assembler.lsr(dest, dest, 5);
                 m_assembler.eor(dest, dest, ARMThumbImmediate::makeEncodedImm(1));
@@ -3823,8 +3826,9 @@ public:
             if (armImm.isValid())
                 m_assembler.ARM_and(dest, op1, armImm);
             else {
-                move(mask, dest);
-                m_assembler.ARM_and(dest, op1, dest);
+                RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
+                move(mask, scratch);
+                m_assembler.ARM_and(dest, op1, scratch);
             }
             m_assembler.clz(dest, dest);
             m_assembler.lsr(dest, dest, 5);
@@ -3835,8 +3839,9 @@ public:
             if (armImm.isValid())
                 m_assembler.ARM_and(dest, op1, armImm);
             else {
-                move(mask, dest);
-                m_assembler.ARM_and(dest, op1, dest);
+                RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
+                move(mask, scratch);
+                m_assembler.ARM_and(dest, op1, scratch);
             }
             m_assembler.clz(dest, dest);
             m_assembler.lsr(dest, dest, 5);
@@ -3848,8 +3853,9 @@ public:
             if (armImm.isValid())
                 m_assembler.ARM_and(dest, op1, armImm);
             else {
-                move(mask, dest);
-                m_assembler.ARM_and(dest, op1, dest);
+                RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
+                move(mask, scratch);
+                m_assembler.ARM_and(dest, op1, scratch);
             }
             m_assembler.lsr(dest, dest, 31);
             return;
@@ -3859,8 +3865,9 @@ public:
             if (armImm.isValid())
                 m_assembler.ARM_and(dest, op1, armImm);
             else {
-                move(mask, dest);
-                m_assembler.ARM_and(dest, op1, dest);
+                RegisterID scratch = getCachedDataTempRegisterIDAndInvalidate();
+                move(mask, scratch);
+                m_assembler.ARM_and(dest, op1, scratch);
             }
             m_assembler.lsr(dest, dest, 31);
             m_assembler.eor(dest, dest, ARMThumbImmediate::makeEncodedImm(1));
