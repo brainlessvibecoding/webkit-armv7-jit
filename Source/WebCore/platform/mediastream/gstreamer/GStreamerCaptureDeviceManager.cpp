@@ -39,6 +39,11 @@ GST_DEBUG_CATEGORY(webkitGStreamerCaptureDeviceManagerDebugCategory);
 static bool audioCaptureSingletonInitialized = false;
 static bool videoCaptureSingletonInitialized = false;
 
+#if GST_CHECK_VERSION(1, 28, 0)
+// The providers start in a thread of the monitor, while the main thread waits. One may never answer.
+static constexpr Seconds s_deviceMonitorStartTimeout = 5_s;
+#endif
+
 static gint sortDevices(gconstpointer a, gconstpointer b)
 {
     GstDevice* adev = GST_DEVICE(a), *bdev = GST_DEVICE(b);
@@ -124,6 +129,7 @@ void GStreamerCaptureDeviceManager::stopMonitor()
     gst_bus_remove_watch(bus.get());
     gst_device_monitor_stop(m_deviceMonitor.get());
     m_deviceMonitor.clear();
+    m_isDeviceMonitorStarted = false;
 }
 
 void GStreamerCaptureDeviceManager::devicesChanged()
@@ -309,8 +315,8 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
     if (m_isTearingDown)
         return;
 
-    bool monitorBus = false;
-    if (!m_deviceMonitor) {
+    bool isNewMonitor = !m_deviceMonitor;
+    if (isNewMonitor) {
         m_deviceMonitor = adoptGRef(gst_device_monitor_new());
 
         auto types = deviceTypes();
@@ -330,17 +336,23 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
             m_deviceMonitor = nullptr;
             return;
         }
-
-#if GST_CHECK_VERSION(1, 28, 0)
-        {
-            auto bus = adoptGRef(gst_device_monitor_get_bus(m_deviceMonitor.get()));
-            [[maybe_unused]] auto message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), GST_CLOCK_TIME_NONE, GST_MESSAGE_DEVICE_MONITOR_STARTED));
-            GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Device provider(s) successfully started");
-        }
-#endif
-
-        monitorBus = true;
     }
+
+    bool monitorBus = !m_isDeviceMonitorStarted;
+#if GST_CHECK_VERSION(1, 28, 0)
+    if (!m_isDeviceMonitorStarted) {
+        auto bus = adoptGRef(gst_device_monitor_get_bus(m_deviceMonitor.get()));
+        // Only the first request waits. gst_device_monitor_get_devices() blocks until the monitor has started.
+        auto timeout = isNewMonitor ? toGstClockTime(s_deviceMonitorStartTimeout) : 0;
+        auto message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), timeout, GST_MESSAGE_DEVICE_MONITOR_STARTED));
+        if (!message) {
+            GST_WARNING_OBJECT(m_deviceMonitor.get(), "Device provider(s) still starting, no device listed");
+            return;
+        }
+        GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Device provider(s) successfully started");
+    }
+#endif
+    m_isDeviceMonitorStarted = true;
 
     GList* devices = g_list_sort(gst_device_monitor_get_devices(m_deviceMonitor.get()), sortDevices);
     while (devices) {

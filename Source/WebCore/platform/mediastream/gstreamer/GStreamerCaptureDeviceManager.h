@@ -80,6 +80,7 @@ private:
     std::optional<GStreamerCaptureDevice> captureDeviceFromGstDevice(GRefPtr<GstDevice>&&);
 
     GRefPtr<GstDeviceMonitor> m_deviceMonitor;
+    bool m_isDeviceMonitorStarted { false };
     Vector<GStreamerCaptureDevice> m_gstreamerDevices;
     Vector<RefPtr<GStreamerCapturer>> m_capturers;
     bool m_isTearingDown { false };
