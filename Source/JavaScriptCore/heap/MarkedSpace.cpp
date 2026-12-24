@@ -375,7 +375,8 @@ bool MarkedSpace::isPagedOut()
     // FIXME: Consider taking PreciseAllocations into account here.
     double maxHeapGrowthFactor = VM::isInMiniMode() ? Options::miniVMHeapGrowthFactor() : Options::largeHeapGrowthFactor();
     double bailoutPercentage = Options::customFullGCCallbackBailThreshold() == -1.0 ? maxHeapGrowthFactor - 1 : Options::customFullGCCallbackBailThreshold();
-    return pagedOutPagesStats.mean() > pagedOutPagesStats.count() * bailoutPercentage;
+    // Each page counts as 0 or 1, so the mean is the paged out part of the heap.
+    return pagedOutPagesStats.mean() > bailoutPercentage;
 }
 
 // FIXME: rdar://139998916

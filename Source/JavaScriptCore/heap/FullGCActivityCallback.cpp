@@ -45,7 +45,13 @@ void FullGCActivityCallback::doCollection(VM& vm)
 
 #if !PLATFORM(IOS_FAMILY) || PLATFORM(MACCATALYST)
     MonotonicTime startTime = MonotonicTime::now();
-    if (MemoryPressureHandler::singleton().isUnderMemoryPressure() && heap.isPagedOut()) {
+#if OS(LINUX)
+    // Here the memory pressure handler leaves its state as soon as it has released memory.
+    bool mayBePagedOut = true;
+#else
+    bool mayBePagedOut = MemoryPressureHandler::singleton().isUnderMemoryPressure();
+#endif
+    if (mayBePagedOut && heap.isPagedOut()) {
         cancel();
         heap.increaseLastFullGCLength(MonotonicTime::now() - startTime);
         return;
