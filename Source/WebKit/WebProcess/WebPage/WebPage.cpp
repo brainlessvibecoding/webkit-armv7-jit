@@ -369,6 +369,10 @@
 #include <WebCore/PointerLockController.h>
 #endif
 
+#if USE(COORDINATED_GRAPHICS)
+#include "DrawingAreaCoordinatedGraphics.h"
+#endif
+
 #if PLATFORM(COCOA)
 #include "DefaultWebBrowserChecks.h"
 #include "InsertTextOptions.h"
@@ -5130,8 +5134,15 @@ void WebPage::didCompleteRenderingFrame()
     protectedCorePage()->didCompleteRenderingFrame();
 }
 
-void WebPage::releaseMemory(Critical)
+void WebPage::releaseMemory(Critical critical)
 {
+#if USE(COORDINATED_GRAPHICS)
+    if (RefPtr drawingArea = dynamicDowncast<DrawingAreaCoordinatedGraphics>(m_drawingArea.get()))
+        drawingArea->releaseMemory(critical);
+#else
+    UNUSED_PARAM(critical);
+#endif
+
 #if ENABLE(GPU_PROCESS)
     if (RefPtr renderingBackend = m_remoteRenderingBackendProxy)
         renderingBackend->releaseMemory();

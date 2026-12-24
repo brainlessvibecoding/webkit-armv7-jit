@@ -29,6 +29,7 @@
 
 #include "DrawingArea.h"
 #include <WebCore/Region.h>
+#include <wtf/MemoryPressureHandler.h>
 #include <wtf/RunLoop.h>
 
 namespace WebCore {
@@ -52,6 +53,8 @@ public:
 #if PLATFORM(GTK) || PLATFORM(WPE)
     void fillGLInformation(RenderProcessInfo&&, CompletionHandler<void(RenderProcessInfo&&)>&&);
 #endif
+
+    void releaseMemory(WTF::Critical);
 
 private:
     DrawingAreaCoordinatedGraphics(WebPage&, const WebPageCreationParameters&);
@@ -183,3 +186,5 @@ private:
 };
 
 } // namespace WebKit
+
+SPECIALIZE_TYPE_TRAITS_DRAWING_AREA(DrawingAreaCoordinatedGraphics, DrawingAreaType::CoordinatedGraphics)

@@ -528,6 +528,12 @@ void DrawingAreaCoordinatedGraphics::exitAcceleratedCompositingModeSoon()
     m_exitCompositingTimer.startOneShot(0_s);
 }
 
+void DrawingAreaCoordinatedGraphics::releaseMemory(WTF::Critical critical)
+{
+    if (m_layerTreeHost)
+        m_layerTreeHost->releaseMemory(critical);
+}
+
 void DrawingAreaCoordinatedGraphics::suspendPainting()
 {
     ASSERT(!m_isPaintingSuspended);

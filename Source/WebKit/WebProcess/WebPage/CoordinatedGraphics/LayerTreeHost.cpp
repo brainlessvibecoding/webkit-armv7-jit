@@ -353,6 +353,15 @@ static void setNeedsDisplayOnLayerTree(GraphicsLayer& layer)
         setNeedsDisplayOnLayerTree(child.get());
 }
 
+void LayerTreeHost::releaseMemory(WTF::Critical critical)
+{
+#if USE(SKIA)
+    m_skiaPaintingEngine->releaseUnusedResources(critical);
+#else
+    UNUSED_PARAM(critical);
+#endif
+}
+
 void LayerTreeHost::pauseRendering()
 {
     m_isSuspended = true;
