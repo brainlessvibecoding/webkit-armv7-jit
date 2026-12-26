@@ -228,16 +228,22 @@ public:
 
     void update(ValueProfile& profile)
     {
+        // Mostly nothing changes: leave the memory clean then.
         SpeculatedType newType = profile.m_prediction | m_prediction;
-        profile.m_prediction = newType;
-        m_prediction = newType;
+        if (profile.m_prediction != newType)
+            profile.m_prediction = newType;
+        if (m_prediction != newType)
+            m_prediction = newType;
     }
 
     void update(ArgumentValueProfile& profile)
     {
+        // Mostly nothing changes: leave the memory clean then.
         SpeculatedType newType = profile.m_prediction | m_prediction;
-        profile.m_prediction = newType;
-        m_prediction = newType;
+        if (profile.m_prediction != newType)
+            profile.m_prediction = newType;
+        if (m_prediction != newType)
+            m_prediction = newType;
     }
 
 private:

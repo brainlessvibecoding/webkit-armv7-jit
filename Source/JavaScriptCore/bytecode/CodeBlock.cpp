@@ -2951,22 +2951,14 @@ void CodeBlock::updateAllNonLazyValueProfilePredictionsAndCountLiveness(const Co
     bool isBuiltinFunction = unlinkedCodeBlock->isBuiltinFunction();
     auto unlinkedValueProfiles = unlinkedCodeBlock->unlinkedValueProfiles().mutableSpan();
     forEachValueProfile([&](auto& profile, bool isArgument) {
-        unsigned numSamples = profile.totalNumberOfSamples();
         using Profile = std::remove_reference_t<decltype(profile)>;
         static_assert(Profile::numberOfBuckets == 1);
-        if (numSamples > Profile::numberOfBuckets)
-            numSamples = Profile::numberOfBuckets; // We don't want profiles that are extremely hot to be given more weight.
-        numberOfSamplesInProfiles += numSamples;
-        if (isArgument) {
-            profile.computeUpdatedPrediction(locker);
-            if (!isBuiltinFunction)
-                unlinkedValueProfiles[index].update(profile);
-            ++index;
-            return;
-        }
-        if (profile.numberOfSamples() || profile.isSampledBefore())
-            numberOfLiveNonArgumentValueProfiles++;
-        profile.computeUpdatedPrediction(locker);
+        // A profile that has a sample, now or from an earlier update, has a prediction after this one. It counts once:
+        // we don't want profiles that are extremely hot to be given more weight.
+        bool hasSample = profile.computeUpdatedPrediction(locker) != SpecNone;
+        numberOfSamplesInProfiles += hasSample;
+        if (!isArgument)
+            numberOfLiveNonArgumentValueProfiles += hasSample;
         if (!isBuiltinFunction)
             unlinkedValueProfiles[index].update(profile);
         ++index;
