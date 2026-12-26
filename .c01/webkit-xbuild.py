@@ -31,6 +31,7 @@ import glob
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,7 +78,8 @@ set(CMAKE_NM llvm-nm)
 set(CMAKE_C_FLAGS_INIT "-march=armv7ve -mtune=cortex-a55 -mfpu=neon-vfpv4 -mfloat-abi=hard -mthumb -g1 -U_FORTIFY_SOURCE")
 set(CMAKE_CXX_FLAGS_INIT "-march=armv7ve -mtune=cortex-a55 -mfpu=neon-vfpv4 -mfloat-abi=hard -mthumb -g1 -U_FORTIFY_SOURCE")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
-set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")
+# RELR packs the relative relocations; calls inside a library don't go through its PLT (weak symbols stay interposable)
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld -Wl,-z,pack-relative-relocs -Wl,-Bsymbolic-non-weak-functions")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "-fuse-ld=lld")
 set(CMAKE_FIND_ROOT_PATH /sysroot)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
@@ -150,6 +152,25 @@ cargo cinstall --locked --release -p rice-io --no-default-features --features ca
 	--target armv7-unknown-linux-musleabihf --prefix /usr --libdir lib --destdir /work/stage
 rm /work/stage/usr/lib/librice-*.a
 """
+
+
+def set_pgo(mode):
+    """a build that makes a profile (mode "generate"), or one that uses the profile in the file mode: each in a
+    work directory of its own, so that neither disturbs the plain build"""
+    global WORK, SETUP, TOOLCHAIN
+    if mode == "generate":
+        if not glob.glob(os.path.join(xb.X, "x86_64/usr/lib/llvm22/lib/clang/22/lib/armv7-*/libclang_rt.profile*.a")):
+            sys.exit("no profile runtime for the phone: unpack Alpine's armv7 compiler-rt of clang's version into x86_64/")
+        WORK += "-pgogen"
+        SETUP += " -DENABLE_LLVM_PROFILE_GENERATION=ON"
+        TOOLCHAIN = re.sub(r'(?m)^# RELR.*\n(set\(CMAKE_SHARED_LINKER_FLAGS_INIT ).*',
+                           r'\1"-fuse-ld=lld /work/pgo-dump.o")', TOOLCHAIN)
+    else:
+        WORK += "-pgo"
+        os.makedirs(WORK, exist_ok=True)
+        shutil.copy2(mode, os.path.join(WORK, "webkit.profdata"))
+        digest = hashlib.sha256(open(mode, "rb").read()).hexdigest()
+        SETUP = f": {digest}; {SETUP} -DUSE_PGO_PROFILE=ON -DPGO_PROFILE_PATH=/work/webkit.profdata"
 
 
 def write_toolchain():
@@ -286,9 +307,13 @@ def build(jobs):
     xb.TREE = None
     if not os.path.isfile(os.path.join(WORK, "build", "build.ninja")):
         print("configuring", flush=True)
+        if WORK.endswith("-pgogen"):
+            shutil.copy2(os.path.join(HERE, "pgo-dump.c"), WORK)
+            xb.in_env("clang --target=armv7-alpine-linux-musleabihf --sysroot=/sysroot -march=armv7ve -mfloat-abi=hard "
+                      "-mfpu=neon-vfpv4 -mthumb -Os -fPIC -c /work/pgo-dump.c -o /work/pgo-dump.o")
         xb.in_env(f"{SETUP} > /work/setup.log 2>&1")
     print(f"building with {jobs} jobs (log {WORK}/build.log)", flush=True)
-    xb.in_env(f"{ENV} {NINJA} -C /work/build -j{jobs} > /work/build.log 2>&1")
+    xb.in_env(f"{ENV} {NINJA} -C /work/build -k 0 -j{jobs} > /work/build.log 2>&1")
     xb.in_env("rm -rf /work/stage /work/symbols && mkdir /work/symbols && "
               "DESTDIR=/work/stage cmake --install /work/build > /work/install.log 2>&1")
     stage = os.path.join(WORK, "stage", "usr")
@@ -423,7 +448,11 @@ def main():
                     help="build a checked-out source tree as it is (a branch of the fork), without a tarball or patches")
     ap.add_argument("--install-stage", metavar="DIR",
                     help="install a stage built elsewhere (the usr/ of a CI artifact) without building")
+    ap.add_argument("--pgo", metavar="generate|FILE",
+                    help="generate: a build that writes a profile (C01_PROFILE_DIR); FILE: a build with that merged profile")
     args = ap.parse_args()
+    if args.pgo:
+        set_pgo(args.pgo)
     PATCHES.extend(os.path.abspath(p) for p in args.extra_patch)
     if args.restore:
         restore()

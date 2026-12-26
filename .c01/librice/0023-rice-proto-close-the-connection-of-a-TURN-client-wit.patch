@@ -1,0 +1,118 @@
+From bf91c1bc54bbb71886a834c9cea208102e589c18 Mon Sep 17 00:00:00 2001
+From: Constantino <brainlessvibecoding@gmail.com>
+Date: Fri, 25 Dec 2026 10:15:24 +0100
+Subject: [PATCH] rice-proto: close the connection of a TURN client without
+ allocation
+
+The gatherer asks for a TCP connection for each TURN server over TCP or
+TLS. When the server refused the allocation or did not answer in time,
+nothing used the connection any more, but nothing told the application
+either, and it stayed open for as long as the agent.
+
+Assisted-by: Claude Opus 5.6
+---
+ rice-proto/src/agent.rs     | 14 +++++++++++
+ rice-proto/src/gathering.rs | 47 +++++++++++++++++++++++++++++++++----
+ 2 files changed, 57 insertions(+), 4 deletions(-)
+
+diff --git a/rice-proto/src/agent.rs b/rice-proto/src/agent.rs
+index da8f65f..eaa9bc5 100644
+--- a/rice-proto/src/agent.rs
++++ b/rice-proto/src/agent.rs
+@@ -423,6 +423,20 @@ impl Agent {
+                         to: remote_addr,
+                     });
+                 }
++                GatherPoll::RemoveSocket {
++                    component_id,
++                    transport,
++                    local_addr,
++                    remote_addr,
++                } => {
++                    return AgentPoll::RemoveSocket(AgentSocket {
++                        stream_id,
++                        component_id,
++                        transport,
++                        from: local_addr,
++                        to: remote_addr,
++                    });
++                }
+                 GatherPoll::WaitUntil(earliest_wait) => {
+                     if let Some(check_wait) = lowest_wait {
+                         if earliest_wait < check_wait {
+diff --git a/rice-proto/src/gathering.rs b/rice-proto/src/gathering.rs
+index e7843af..cd0606d 100644
+--- a/rice-proto/src/gathering.rs
++++ b/rice-proto/src/gathering.rs
+@@ -259,6 +259,13 @@ pub(crate) enum GatherPoll {
+         local_addr: SocketAddr,
+         remote_addr: SocketAddr,
+     },
++    /// A TCP connection from [`GatherPoll::AllocateSocket`] is not needed any more
++    RemoveSocket {
++        component_id: usize,
++        transport: TransportType,
++        local_addr: SocketAddr,
++        remote_addr: SocketAddr,
++    },
+     /// Wait until the specified Instant passes
+     WaitUntil(Instant),
+     /// A new local candidate was discovered
+@@ -737,6 +744,20 @@ impl StunGatherer {
+                 turn_agent: Some(client),
+             });
+         }
++        // Nothing else uses the connection of a TURN client that got no allocation.
++        if let Some(idx) = self.requests.iter().position(|request| {
++            request.completed
++                && matches!(request.protocol, RequestProtocol::Tcp(_))
++                && matches!(request.agent, StunOrTurnClient::Turn(_))
++        }) {
++            let request = self.requests.remove(idx);
++            return GatherPoll::RemoveSocket {
++                component_id: self.component_id,
++                transport: TransportType::Tcp,
++                local_addr: request.base_addr,
++                remote_addr: request.server,
++            };
++        }
+         if let Some(lowest_wait) = lowest_wait {
+             GatherPoll::WaitUntil(lowest_wait)
+         } else if self.completed {
+@@ -1855,11 +1876,29 @@ mod tests {
+ 
+         // no server answers
+         let mut now = now;
+-        while let GatherPoll::WaitUntil(new_now) = gather.poll(now) {
+-            while gather.poll_transmit(now).is_some() {}
+-            now = new_now.max(now + Duration::from_millis(1));
+-            assert!(now - Instant::ZERO <= TURN_TIMEOUT);
++        let mut removed = vec![];
++        loop {
++            match gather.poll(now) {
++                GatherPoll::WaitUntil(new_now) => {
++                    while gather.poll_transmit(now).is_some() {}
++                    now = new_now.max(now + Duration::from_millis(1));
++                    assert!(now - Instant::ZERO <= TURN_TIMEOUT);
++                }
++                GatherPoll::RemoveSocket {
++                    component_id: 1,
++                    transport: TransportType::Tcp,
++                    local_addr,
++                    remote_addr,
++                } => {
++                    assert_eq!(remote_addr, server);
++                    removed.push(local_addr);
++                }
++                GatherPoll::Complete(1) => break,
++                ret => panic!("unexpected {ret:?}"),
++            }
+         }
++        removed.sort();
++        assert_eq!(removed, from);
+         assert!(matches!(gather.poll(now), GatherPoll::Finished));
+     }
+ 
+-- 
+2.43.0
+
