@@ -369,6 +369,9 @@ GRefPtr<GstEncodingContainerProfile> MediaRecorderPrivateBackend::containerProfi
         propertiesBuilder.append("]}"_s);
         auto properties = propertiesBuilder.toString();
         gst_encoding_profile_set_element_properties(GST_ENCODING_PROFILE(profile.get()), gst_structure_from_string(properties.ascii().data(), nullptr));
+    } else if (containerType.endsWith("webm"_s)) {
+        // The sources are timestamped with the time of the system clock, but a recording starts at 0.
+        gst_encoding_profile_set_element_properties(GST_ENCODING_PROFILE(profile.get()), gst_structure_from_string("element-properties-map, map={[webmmux,offset-to-zero=1]}", nullptr));
     }
 
     auto codecs = contentType.codecs();
