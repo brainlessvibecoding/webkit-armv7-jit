@@ -223,6 +223,24 @@ static inline bool isUnscopable(JSGlobalObject* globalObject, JSScope* scope, JS
     return blocked.toBoolean(globalObject);
 }
 
+// Once an eval has declared a variable in a function, code beside any sloppy eval looks up its free variables here each time.
+// The scopes that it passes are mostly functions' environments: they need neither a PropertySlot nor the prototype chain, which
+// hasProperty() would go through.
+static ALWAYS_INLINE bool lexicalEnvironmentHasProperty(VM& vm, JSLexicalEnvironment* environment, const Identifier& ident)
+{
+    ASSERT(environment->type() == LexicalEnvironmentType);
+    SymbolTable* symbolTable = environment->symbolTable();
+    // Only this thread changes the table.
+    auto iter = symbolTable->find(NoLockingNecessary, ident.impl());
+    if (iter != symbolTable->end(NoLockingNecessary) && environment->isValidScopeOffset(iter->value.scopeOffset()))
+        return true;
+
+    // Variables that an eval declared.
+    if (!isValidOffset(environment->structure()->maxOffset())) [[likely]]
+        return false;
+    return isValidOffset(environment->getDirectOffset(vm, ident));
+}
+
 template<typename ReturnPredicateFunctor, typename SkipPredicateFunctor>
 ALWAYS_INLINE JSObject* JSScope::resolve(JSGlobalObject* globalObject, JSScope* scope, const Identifier& ident, ReturnPredicateFunctor returnPredicate, SkipPredicateFunctor skipPredicate)
 {
@@ -254,8 +272,13 @@ ALWAYS_INLINE JSObject* JSScope::resolve(JSGlobalObject* globalObject, JSScope* 
         if (skipPredicate(scope))
             continue;
 
-        bool hasProperty = object->hasProperty(globalObject, ident);
-        RETURN_IF_EXCEPTION(throwScope, nullptr);
+        bool hasProperty;
+        if (scope->type() == LexicalEnvironmentType)
+            hasProperty = lexicalEnvironmentHasProperty(vm, jsCast<JSLexicalEnvironment*>(scope), ident);
+        else {
+            hasProperty = object->hasProperty(globalObject, ident);
+            RETURN_IF_EXCEPTION(throwScope, nullptr);
+        }
         if (hasProperty) {
             bool unscopable = isUnscopable(globalObject, scope, object, ident);
             EXCEPTION_ASSERT(!throwScope.exception() || !unscopable);
