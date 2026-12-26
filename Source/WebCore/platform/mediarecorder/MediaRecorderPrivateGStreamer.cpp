@@ -415,7 +415,8 @@ GRefPtr<GstEncodingContainerProfile> MediaRecorderPrivateBackend::containerProfi
         m_audioEncodingProfile = adoptGRef(GST_ENCODING_PROFILE(gst_encoding_audio_profile_new(audioCaps.get(), nullptr, nullptr, 1)));
 
         auto& settings = audioTrack->settings();
-        if (settings.supportsSampleRate()) {
+        // A capture source has the sample rate 0 when the page asked for none.
+        if (settings.supportsSampleRate() && settings.sampleRate()) {
             // opusenc doesn't support the default 44.1 kHz sample rate, so fallback to 48 kHz. This
             // appears to be an unexpected behaviour from the encoding profile "restriction" API.
             // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/4054
