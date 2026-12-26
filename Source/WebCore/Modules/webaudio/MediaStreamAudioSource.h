@@ -67,7 +67,7 @@ private:
     RealtimeMediaSourceSettings m_currentSettings;
     std::unique_ptr<PlatformAudioData> m_audioBuffer;
 #if USE(AVFOUNDATION) || USE(GSTREAMER)
-    size_t m_numberOfFrames { 0 };
+    uint64_t m_numberOfFrames { 0 };
 #endif
 #if USE(GSTREAMER)
     GstAudioInfo m_info;
