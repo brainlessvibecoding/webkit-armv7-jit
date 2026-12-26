@@ -30,6 +30,7 @@
 
 #include "config.h"
 #include <wtf/SHA1.h>
+#include <wtf/Vector.h>
 #include <wtf/text/CString.h>
 
 namespace TestWebKitAPI {
@@ -52,6 +53,31 @@ TEST(WTF_SHA1, Computation)
     expectSHA1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 1, "84983E441C3BD26EBAAE4AA1F95129E5E54670F1");
     expectSHA1("a", 1000000, "34AA973CD4C4DAA4F61EEB2BDBAD27316534016F");
     expectSHA1("0123456701234567012345670123456701234567012345670123456701234567", 10, "DEA356A2CDDD90C7A7ECEDC5EBB563934F460452");
+}
+
+TEST(WTF_SHA1, SplitInput)
+{
+    Vector<uint8_t> input(300, [](size_t i) {
+        return static_cast<uint8_t>(i * 7);
+    });
+
+    SHA1::Digest expected;
+    SHA1 whole;
+    whole.addBytes(input.span());
+    whole.computeHash(expected);
+    EXPECT_STREQ("C171CF8316B7C44EDE787146936AF403E0EC9DE1", SHA1::hexDigest(expected).data());
+
+    for (size_t first = 0; first <= 130; ++first) {
+        for (size_t second : { 0, 1, 63, 64, 65, 128, 170 }) {
+            SHA1 sha1;
+            sha1.addBytes(input.span().first(first));
+            sha1.addBytes(input.span().subspan(first, second));
+            sha1.addBytes(input.span().subspan(first + second));
+            SHA1::Digest digest;
+            sha1.computeHash(digest);
+            EXPECT_EQ(expected, digest);
+        }
+    }
 }
 
 } // namespace TestWebKitAPI

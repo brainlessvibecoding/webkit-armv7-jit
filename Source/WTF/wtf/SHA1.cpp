@@ -35,8 +35,14 @@
 #include <cstddef>
 #include <wtf/Assertions.h>
 #include <wtf/HexNumber.h>
+#include <wtf/StdLibExtras.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/WTFString.h>
+
+#if CPU(ARM_NEON) && CPU(ARM) && OS(LINUX)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 
 #if USE(CF)
 #include <wtf/cf/VectorCF.h>
@@ -73,34 +79,68 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 // http://www.ietf.org/rfc/rfc3174.txt
 // The names of functions and variables (such as "a", "b", and "f") follow notations in RFC 3174.
 
-static inline uint32_t f(int t, uint32_t b, uint32_t c, uint32_t d)
-{
-    ASSERT(t >= 0 && t < 80);
-    if (t < 20)
-        return (b & c) | ((~b) & d);
-    if (t < 40)
-        return b ^ c ^ d;
-    if (t < 60)
-        return (b & c) | (b & d) | (c & d);
-    return b ^ c ^ d;
-}
-
-static inline uint32_t k(int t)
-{
-    ASSERT(t >= 0 && t < 80);
-    if (t < 20)
-        return 0x5a827999;
-    if (t < 40)
-        return 0x6ed9eba1;
-    if (t < 60)
-        return 0x8f1bbcdc;
-    return 0xca62c1d6;
-}
+static constexpr size_t blockSize = 64;
 
 static inline uint32_t rotateLeft(int n, uint32_t x)
 {
     ASSERT(n >= 0 && n < 32);
     return (x << n) | (x >> (32 - n));
+}
+
+static void processBlock(std::array<uint32_t, 5>& hash, std::span<const uint8_t, blockSize> block)
+{
+    // The last 16 words of the message schedule.
+    std::array<uint32_t, 16> w;
+    for (size_t t = 0; t < 16; ++t)
+        w[t] = (block[t * 4] << 24) | (block[t * 4 + 1] << 16) | (block[t * 4 + 2] << 8) | block[t * 4 + 3];
+
+    auto [a, b, c, d, e] = hash;
+
+    auto round = [&](size_t t, uint32_t f, uint32_t k) ALWAYS_INLINE_LAMBDA {
+        if (t >= 16)
+            w[t % 16] = rotateLeft(1, w[(t - 3) % 16] ^ w[(t - 8) % 16] ^ w[(t - 14) % 16] ^ w[t % 16]);
+        uint32_t temp = rotateLeft(5, a) + f + e + w[t % 16] + k;
+        e = d;
+        d = c;
+        c = rotateLeft(30, b);
+        b = a;
+        a = temp;
+    };
+
+    for (size_t t = 0; t < 20; ++t)
+        round(t, (b & c) | (~b & d), 0x5a827999);
+    for (size_t t = 20; t < 40; ++t)
+        round(t, b ^ c ^ d, 0x6ed9eba1);
+    for (size_t t = 40; t < 60; ++t)
+        round(t, (b & c) | (b & d) | (c & d), 0x8f1bbcdc);
+    for (size_t t = 60; t < 80; ++t)
+        round(t, b ^ c ^ d, 0xca62c1d6);
+
+    hash[0] += a;
+    hash[1] += b;
+    hash[2] += c;
+    hash[3] += d;
+    hash[4] += e;
+}
+
+#if CPU(ARM_NEON) && CPU(ARM) && OS(LINUX)
+void processSHA1BlocksARMv8(uint32_t* hash, const uint8_t* blocks, size_t blockCount);
+#endif
+
+static void processBlocks(std::array<uint32_t, 5>& hash, std::span<const uint8_t> blocks)
+{
+    ASSERT(!(blocks.size() % blockSize));
+
+#if CPU(ARM_NEON) && CPU(ARM) && OS(LINUX)
+    static const bool hasSHA1Instructions = getauxval(AT_HWCAP2) & HWCAP2_SHA1;
+    if (hasSHA1Instructions) {
+        processSHA1BlocksARMv8(hash.data(), blocks.data(), blocks.size() / blockSize);
+        return;
+    }
+#endif
+
+    for (; !blocks.empty(); skip(blocks, blockSize))
+        processBlock(hash, blocks.first<blockSize>());
 }
 
 SHA1::SHA1()
@@ -110,13 +150,22 @@ SHA1::SHA1()
 
 void SHA1::addBytes(std::span<const std::byte> input)
 {
-    for (auto byte : input) {
-        ASSERT(m_cursor < 64);
-        m_buffer[m_cursor++] = std::to_integer<uint8_t>(byte);
-        ++m_totalBytes;
-        if (m_cursor == 64)
-            processBlock();
+    m_totalBytes += input.size();
+
+    auto bytes = asBytes(input);
+    if (m_cursor) {
+        auto head = consumeSpan(bytes, std::min(bytes.size(), blockSize - m_cursor));
+        memcpySpan(std::span { m_buffer }.subspan(m_cursor), head);
+        m_cursor += head.size();
+        if (m_cursor < blockSize)
+            return;
+        processBlock();
     }
+
+    processBlocks(m_hash, consumeSpan(bytes, bytes.size() - bytes.size() % blockSize));
+
+    memcpySpan(std::span { m_buffer }, bytes);
+    m_cursor = bytes.size();
 }
 
 void SHA1::computeHash(Digest& digest)
@@ -163,33 +212,7 @@ void SHA1::processBlock()
 {
     ASSERT(m_cursor == 64);
 
-    std::array <uint32_t, 80> w { };
-    for (int t = 0; t < 16; ++t)
-        w[t] = (m_buffer[t * 4] << 24) | (m_buffer[t * 4 + 1] << 16) | (m_buffer[t * 4 + 2] << 8) | m_buffer[t * 4 + 3];
-    for (int t = 16; t < 80; ++t)
-        w[t] = rotateLeft(1, w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]);
-
-    uint32_t a = m_hash[0];
-    uint32_t b = m_hash[1];
-    uint32_t c = m_hash[2];
-    uint32_t d = m_hash[3];
-    uint32_t e = m_hash[4];
-
-    for (int t = 0; t < 80; ++t) {
-        uint32_t temp = rotateLeft(5, a) + f(t, b, c, d) + e + w[t] + k(t);
-        e = d;
-        d = c;
-        c = rotateLeft(30, b);
-        b = a;
-        a = temp;
-    }
-
-    m_hash[0] += a;
-    m_hash[1] += b;
-    m_hash[2] += c;
-    m_hash[3] += d;
-    m_hash[4] += e;
-
+    processBlocks(m_hash, m_buffer);
     m_cursor = 0;
 }
 

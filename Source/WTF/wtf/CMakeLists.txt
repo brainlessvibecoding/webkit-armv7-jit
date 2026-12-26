@@ -810,6 +810,10 @@ WEBKIT_COPY_FILES(WTF_CopyHeaders
     FILES ${WTF_PUBLIC_HEADERS}
 )
 
+if (WTF_CPU_ARM AND WTF_OS_LINUX)
+    list(APPEND WTF_SOURCES SHA1ARMv8.cpp)
+endif ()
+
 WEBKIT_FRAMEWORK(WTF)
 
 if (MSVC)
@@ -826,6 +830,11 @@ else ()
         unicode/UTF8Conversion.cpp
         text/StringCommon.cpp
         PROPERTIES COMPILE_FLAGS "-Wno-error=undef -Wno-undef")
+endif ()
+
+if (WTF_CPU_ARM AND WTF_OS_LINUX)
+    # SHA1.cpp calls it only on processors that have the instructions.
+    set_source_files_properties(SHA1ARMv8.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8-a+crypto;-mfpu=crypto-neon-fp-armv8")
 endif ()
 
 file(MAKE_DIRECTORY ${WTF_SCRIPTS_DIR})
