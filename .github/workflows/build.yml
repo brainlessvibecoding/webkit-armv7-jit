@@ -2,7 +2,7 @@ name: WebKitGTK 2.52.6 armv7 (JIT)
 
 on:
   push:
-    branches: [ c01-2.52.6, c01-2.52-head ]
+    branches: [ c01-2.52.6, c01-2.52-head, c01-2.52-pgo ]
   workflow_dispatch:
 
 # A push while a build runs waits for it and then starts from its ccache; a newer push replaces the waiting one.
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
-      CCACHE_DIR: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
+      CCACHE_DIR: /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/ccache
       CCACHE_MAXSIZE: 4G
       CCACHE_COMPRESS: "true"
     steps:
@@ -31,7 +31,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         with:
-          path: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
+          path: /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/ccache
           key: ccache-${{ github.sha }}
           restore-keys: ccache-
 
@@ -64,12 +64,16 @@ jobs:
             --extract "$DL/apkstatic" "$DL/apk-tools-static.apk"
           ls -l "$DL/apkstatic/sbin/apk.static"
 
-      - name: Build (4 jobs)
+      # ends before the job's limit, so that the compiler cache is saved and another run goes on from there
+      - name: Build (4 jobs, with the profile)
+        timeout-minutes: 315
         run: |
           set -o pipefail
           git rev-parse HEAD > .c01-source-rev
           rm -rf .git
-          python3 .c01/webkit-xbuild.py --tree . --jobs 4 --no-install 2>&1 | tee /mnt/data/build/c01-xbuild-ci.log
+          xz -dc .c01/webkit.profdata.xz > /mnt/data/webkit.profdata
+          rm .c01/webkit.profdata.xz
+          python3 .c01/webkit-xbuild.py --tree . --pgo /mnt/data/webkit.profdata --jobs 4 --no-install 2>&1 | tee /mnt/data/build/c01-xbuild-ci.log
 
       - name: ccache statistics
         if: always()
@@ -81,24 +85,24 @@ jobs:
           openssl genrsa -out "$PWD/c01-ci.rsa" 2048
           openssl rsa -in "$PWD/c01-ci.rsa" -pubout -out "$PWD/c01-ci.rsa.pub"
           mkdir -p /mnt/data/build/packages
-          python3 .c01/webkit-apk.py --stage /mnt/data/build/c01-xbuild/work-webkitgtk/stage/usr \
+          python3 .c01/webkit-apk.py --stage /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/stage/usr \
             --version 2.52.6 --key "$PWD/c01-ci.rsa" --out /mnt/data/build/packages
           ls -lh /mnt/data/build/packages
 
       - uses: actions/cache/save@v4
         if: always()
         with:
-          path: /mnt/data/build/c01-xbuild/work-webkitgtk/ccache
+          path: /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/ccache
           key: ccache-${{ github.sha }}
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: webkit-2.52.6-armv7
+          name: webkit-2.52.6-armv7-pgo
           path: |
             /mnt/data/build/packages/*.apk
-            /mnt/data/build/c01-xbuild/work-webkitgtk/stage
-            /mnt/data/build/c01-xbuild/work-webkitgtk/symbols
-            /mnt/data/build/c01-xbuild/work-webkitgtk/build.log
+            /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/stage
+            /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/symbols
+            /mnt/data/build/c01-xbuild/work-webkitgtk-pgo/build.log
             /mnt/data/build/c01-xbuild-ci.log
           if-no-files-found: warn
