@@ -235,7 +235,9 @@ static bool compileToBytecode(CombinedURLFilters&& filters, UniversalActionSet&&
         firstNFASeen = true;
     };
 
-    const unsigned smallDFASize = 100;
+    // Every load runs its URL through every DFA. Larger DFAs mean fewer of them, but merging them multiplies states:
+    // a larger size makes the bytecode grow faster than it saves time.
+    const unsigned smallDFASize = 1000;
     DFACombiner smallDFACombiner;
     bool processedSuccessfully = filters.processNFAs(maxNFASize, [&](NFA&& nfa) {
 #if CONTENT_EXTENSIONS_STATE_MACHINE_DEBUGGING
