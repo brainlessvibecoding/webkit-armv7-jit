@@ -25,6 +25,10 @@ const mimeTypeTests = [
     ['video/webm; codecs="vp8,vorbis"', false],
     ['video/webm; codecs="vp09,opus"', true],
     ['video/webm; codecs="vp09,vorbis"', false],
+    ['audio/mp4; codecs="vorbis"', false],
+    ['audio/ogg', false],
+    ['audio/ogg; codecs="vorbis"', false],
+    ['audio/ogg; codecs="opus"', false],
 ];
 
 mimeTypeTests.forEach(mimeTypeTest => {

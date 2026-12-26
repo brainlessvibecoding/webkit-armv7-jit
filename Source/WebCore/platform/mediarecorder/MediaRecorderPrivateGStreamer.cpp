@@ -106,11 +106,21 @@ String MediaRecorderPrivateGStreamer::mimeType() const
 
 bool MediaRecorderPrivateGStreamer::isTypeSupported(const ContentType& contentType)
 {
+    // The recorder writes only MP4 and WebM.
+    auto containerType = contentType.containerType();
+    bool isMP4 = containerType.endsWithIgnoringASCIICase("mp4"_s);
+    if (!isMP4 && !containerType.endsWithIgnoringASCIICase("webm"_s))
+        return false;
+
+    // Vorbis can't be stored in MP4.
+    if (isMP4 && contentType.codecs().containsIf([](auto& codec) { return equalLettersIgnoringASCIICase(codec, "vorbis"_s); }))
+        return false;
+
     auto& scanner = GStreamerRegistryScanner::singleton();
     bool isSupported = scanner.isContentTypeSupported(GStreamerRegistryScanner::Configuration::Encoding, contentType, { }, GStreamerRegistryScanner::CaseSensitiveCodecName::No) > MediaPlayerEnums::SupportsType::IsNotSupported;
 
     // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/7670
-    if (isSupported && !contentType.containerType().endsWith("mp4"_s) && !gst_check_version(1, 24, 9))
+    if (isSupported && !isMP4 && !gst_check_version(1, 24, 9))
         isSupported = false;
     return isSupported;
 }
