@@ -2637,7 +2637,8 @@ public:
     
     Vector<LinkRecord, 0, UnsafeVectorOverflow>& jumpsToLink()
     {
-        std::ranges::sort(m_jumpsToLink, { }, &LinkRecord::from);
+        // Not a pointer to the member function, which the compiler calls for every comparison.
+        std::ranges::sort(m_jumpsToLink, [](auto& a, auto& b) { return a.from() < b.from(); });
         return m_jumpsToLink;
     }
 
