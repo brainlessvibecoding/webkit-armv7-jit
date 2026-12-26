@@ -166,6 +166,19 @@ Key Cache::makeCacheKey(const WebCore::ResourceRequest& request)
     return { request.cachePartition(), resourceType(), range, request.url().stringWithoutFragmentIdentifier(), m_storage->salt() };
 }
 
+static ASCIILiteral scriptBytecodeType()
+{
+    return "ScriptBytecode"_s;
+}
+
+std::optional<ScriptBytecodeKey> Cache::makeScriptBytecodeKey(const Entry& script, const WebCore::RegistrableDomain& topSite) const
+{
+    auto& hash = script.sourceStorageRecord().bodyHash;
+    if (topSite.isEmpty() || !hash)
+        return std::nullopt;
+    return { { Key { topSite.string(), scriptBytecodeType(), script.key().range(), script.key().identifier(), m_storage->salt() }, *hash } };
+}
+
 static bool cachePolicyAllowsExpired(WebCore::ResourceRequestCachePolicy policy)
 {
     switch (policy) {
@@ -598,6 +611,32 @@ std::unique_ptr<Entry> Cache::update(const WebCore::ResourceRequest& originalReq
     return updateEntry;
 }
 
+void Cache::retrieveScriptBytecode(const ScriptBytecodeKey& key, unsigned priority, CompletionHandler<void(RefPtr<WebCore::ShareableResource>&&)>&& completionHandler)
+{
+    m_storage->retrieve(key.key, priority, [key, completionHandler = WTF::move(completionHandler)](auto record, auto&) mutable {
+        RefPtr<WebCore::ShareableResource> bytecode;
+        if (!record.isNull() && record.key == key.key && equalSpans(record.header.span(), std::span<const uint8_t> { key.scriptHash })) {
+            // Small records are read and not mapped.
+            RefPtr memory = record.body.tryCreateSharedMemory();
+            if (!memory) {
+                memory = WebCore::SharedMemory::allocate(record.body.size());
+                if (memory)
+                    memcpySpan(memory->mutableSpan(), record.body.span());
+            }
+            if (memory)
+                bytecode = WebCore::ShareableResource::create(memory.releaseNonNull(), 0, record.body.size());
+        }
+        bool success = !!bytecode;
+        completionHandler(WTF::move(bytecode));
+        return success;
+    });
+}
+
+void Cache::storeScriptBytecode(const ScriptBytecodeKey& key, std::span<const uint8_t> bytecode)
+{
+    m_storage->store({ key.key, WallTime::now(), Data { std::span<const uint8_t> { key.scriptHash } }, Data { bytecode }, { } }, nullptr);
+}
+
 void Cache::remove(const Key& key)
 {
     m_storage->remove(key);
@@ -610,7 +649,19 @@ void Cache::remove(const WebCore::ResourceRequest& request)
 
 void Cache::remove(const Vector<Key>& keys, Function<void()>&& completionHandler)
 {
-    m_storage->remove(keys, WTF::move(completionHandler));
+    HashSet<String> identifiers;
+    for (auto& key : keys)
+        identifiers.add(key.identifier());
+
+    // The sites that have bytecode of the scripts are not known.
+    m_storage->traverse(scriptBytecodeType(), { }, [this, protectedThis = Ref { *this }, keysToRemove = keys, identifiers = WTF::move(identifiers), completionHandler = WTF::move(completionHandler)](auto* record, auto&) mutable {
+        if (record) {
+            if (identifiers.contains(record->key.identifier()))
+                keysToRemove.append(record->key);
+            return;
+        }
+        m_storage->remove(keysToRemove, WTF::move(completionHandler));
+    });
 }
 
 void Cache::traverse(Function<void(const TraversalEntry*)>&& traverseHandler)

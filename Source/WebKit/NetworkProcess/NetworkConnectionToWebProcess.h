@@ -28,6 +28,7 @@
 #include "Connection.h"
 #include "DownloadID.h"
 #include "NetworkActivityTracker.h"
+#include "NetworkCacheKey.h"
 #include "NetworkMDNSRegister.h"
 #include "NetworkRTCProvider.h"
 #include "NetworkResourceLoadIdentifier.h"
@@ -106,6 +107,7 @@ enum class RequiresScriptTrackingPrivacy : bool;
 }
 
 namespace IPC {
+class SharedBufferReference;
 struct StreamServerConnectionHandle;
 }
 
@@ -228,6 +230,9 @@ public:
             return makeUnique<WebCore::NetworkLoadInformation>();
         }).iterator->value->metrics = metrics;
     }
+
+    // The web process may store the bytecode of this script, once: it names the load and never a cache entry.
+    void allowStoringScriptBytecode(WebCore::ResourceLoaderIdentifier, const NetworkCache::ScriptBytecodeKey&);
 
     void removeNetworkLoadInformation(WebCore::ResourceLoaderIdentifier identifier)
     {
@@ -489,6 +494,7 @@ private:
 
     void setResourceLoadSchedulingMode(WebCore::PageIdentifier, WebCore::LoadSchedulingMode);
     void prioritizeResourceLoads(const Vector<WebCore::ResourceLoaderIdentifier>&);
+    void storeScriptBytecode(WebCore::ResourceLoaderIdentifier, IPC::SharedBufferReference&&);
 
 #if ENABLE(APPLE_PAY_REMOTE_UI)
     WebPaymentCoordinatorProxy& paymentCoordinator();
@@ -526,6 +532,7 @@ private:
     Vector<ResourceNetworkActivityTracker> m_networkActivityTrackers;
 
     HashMap<WebCore::ResourceLoaderIdentifier, std::unique_ptr<WebCore::NetworkLoadInformation>> m_networkLoadInformationByID;
+    HashMap<WebCore::ResourceLoaderIdentifier, NetworkCache::ScriptBytecodeKey> m_scriptsForStoringBytecode;
 
 
 #if USE(LIBWEBRTC)

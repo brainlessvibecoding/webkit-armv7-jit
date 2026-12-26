@@ -56,6 +56,11 @@ public:
         return adoptRef(*new CachedBytecode(CachePayload::makeMallocPayload(WTF::move(data)), WTF::move(leafExecutables)));
     }
 
+    static Ref<CachedBytecode> create(CachePayload::Provider&& provider)
+    {
+        return adoptRef(*new CachedBytecode(CachePayload::makeProvidedPayload(WTF::move(provider))));
+    }
+
     LeafExecutableMap& leafExecutables() { return m_leafExecutables; }
 
     JS_EXPORT_PRIVATE void addGlobalUpdate(Ref<CachedBytecode>);

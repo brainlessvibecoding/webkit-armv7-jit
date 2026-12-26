@@ -50,6 +50,9 @@ public:
     unsigned hash() const final;
     StringView source() const final;
 
+    RefPtr<JSC::CachedBytecode> cachedBytecode() const final { return m_cachedScript->cachedBytecode(source(), hash()); }
+    void cacheBytecode(const JSC::BytecodeCacheGenerator&) const final { m_cachedScript->storeBytecodeSoon(*this); }
+
     JSC::CodeBlockHash codeBlockHashConcurrently(int startOffset, int endOffset, JSC::CodeSpecializationKind kind) override
     {
         return m_cachedScript->codeBlockHashConcurrently(startOffset, endOffset, kind, isModuleType() ? CachedScript::ShouldDecodeAsUTF8Only::Yes : CachedScript::ShouldDecodeAsUTF8Only::No);

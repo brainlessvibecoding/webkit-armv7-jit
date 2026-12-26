@@ -26,6 +26,7 @@
 #pragma once
 
 #include <JavaScriptCore/VM.h>
+#include <wtf/Function.h>
 #include <wtf/MallocSpan.h>
 #include <wtf/MappedFileData.h>
 
@@ -36,6 +37,9 @@ public:
     JS_EXPORT_PRIVATE static CachePayload makeMappedPayload(FileSystem::MappedFileData&&);
     JS_EXPORT_PRIVATE static CachePayload makeMallocPayload(MallocSpan<uint8_t, VMMalloc>&&);
     JS_EXPORT_PRIVATE static CachePayload makeEmptyPayload();
+    // The provider keeps the data alive, and returns the same span at every call.
+    using Provider = Function<std::span<const uint8_t>()>;
+    JS_EXPORT_PRIVATE static CachePayload makeProvidedPayload(Provider&&);
 
     JS_EXPORT_PRIVATE CachePayload(CachePayload&&);
     JS_EXPORT_PRIVATE ~CachePayload();
@@ -44,7 +48,14 @@ public:
     JS_EXPORT_PRIVATE std::span<const uint8_t> span() const LIFETIME_BOUND;
 
 private:
-    using DataType = Variant<MallocSpan<uint8_t, VMMalloc>, FileSystem::MappedFileData>;
+    struct ProvidedData {
+        std::span<const uint8_t> span() const { return data; }
+
+        Provider provider;
+        std::span<const uint8_t> data;
+    };
+
+    using DataType = Variant<MallocSpan<uint8_t, VMMalloc>, FileSystem::MappedFileData, ProvidedData>;
     explicit CachePayload(DataType&&);
 
     DataType m_data;

@@ -230,6 +230,10 @@ public:
 
     void updateCache(const UnlinkedFunctionExecutable*, const SourceCode&, CodeSpecializationKind, const UnlinkedFunctionCodeBlock*);
 
+    // The bytecode of a script and of its functions which have been compiled so far, without the source. Null when the
+    // cache doesn't have the script any more.
+    RefPtr<CachedBytecode> encodeBytecode(VM&, const SourceProvider&);
+
     void clear() { m_sourceCode.clear(); }
     JS_EXPORT_PRIVATE void write();
 

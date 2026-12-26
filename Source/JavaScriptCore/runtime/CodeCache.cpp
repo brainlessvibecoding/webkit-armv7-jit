@@ -26,6 +26,7 @@
 #include "config.h"
 #include "CodeCache.h"
 
+#include "BytecodeEncoding.h"
 #include "BytecodeGenerator.h"
 #include "IndirectEvalExecutable.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -269,6 +270,30 @@ UnlinkedFunctionExecutable* CodeCache::getUnlinkedGlobalFunctionExecutable(VM& v
 void CodeCache::updateCache(const UnlinkedFunctionExecutable* executable, const SourceCode& parentSource, CodeSpecializationKind kind, const UnlinkedFunctionCodeBlock* codeBlock)
 {
     parentSource.provider()->updateCache(executable, parentSource, kind, codeBlock);
+}
+
+RefPtr<CachedBytecode> CodeCache::encodeBytecode(VM& vm, const SourceProvider& provider)
+{
+    auto source = provider.source();
+    for (auto& it : m_sourceCode) {
+        auto& key = it.key;
+        if (key.source().startOffset() || key.length() != source.length())
+            continue;
+        // Another load of the same script may have made the entry.
+        auto& keyProvider = key.source().provider();
+        if (&keyProvider != &provider && (keyProvider.hash() != provider.hash() || key.string() != source))
+            continue;
+        auto* codeBlock = jsDynamicCast<UnlinkedCodeBlock*>(it.value.cell.get());
+        if (!codeBlock || codeBlock->classInfo() == UnlinkedEvalCodeBlock::info())
+            continue;
+        return encodeCodeBlockWithoutSource(vm, key, codeBlock);
+    }
+    return nullptr;
+}
+
+RefPtr<CachedBytecode> encodeBytecode(VM& vm, const SourceProvider& provider)
+{
+    return vm.codeCache()->encodeBytecode(vm, provider);
 }
 
 void CodeCache::write()

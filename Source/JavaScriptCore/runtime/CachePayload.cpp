@@ -40,9 +40,15 @@ CachePayload CachePayload::makeMallocPayload(MallocSpan<uint8_t, VMMalloc>&& dat
     return CachePayload(WTF::move(data));
 }
 
+CachePayload CachePayload::makeProvidedPayload(Provider&& provider)
+{
+    auto data = provider();
+    return CachePayload(ProvidedData { WTF::move(provider), data });
+}
+
 CachePayload CachePayload::makeEmptyPayload()
 {
-    return CachePayload({ });
+    return CachePayload(MallocSpan<uint8_t, VMMalloc> { });
 }
 
 CachePayload::CachePayload(CachePayload&&) = default;

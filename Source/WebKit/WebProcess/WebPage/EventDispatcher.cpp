@@ -200,6 +200,8 @@ void EventDispatcher::internalWheelEvent(PageIdentifier pageID, const WebWheelEv
 
 void EventDispatcher::wheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges)
 {
+    didReceiveUserInput();
+
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
     if (m_momentumEventDispatcher->handleWheelEvent(pageID, wheelEvent, rubberBandableEdges)) {
         sendDidReceiveEvent(pageID, wheelEvent.type(), true);

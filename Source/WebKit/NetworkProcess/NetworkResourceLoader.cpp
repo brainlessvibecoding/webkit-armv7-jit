@@ -1731,11 +1731,52 @@ void NetworkResourceLoader::didRetrieveCacheEntry(std::unique_ptr<NetworkCache::
         m_response = WTF::move(response);
         m_privateRelayed = entry->privateRelayed();
         m_cacheEntryWaitingForContinueDidReceiveResponse = WTF::move(entry);
+#if ENABLE(SHAREABLE_RESOURCE)
+    } else if (shouldRetrieveScriptBytecode(*entry)) {
+        retrieveScriptBytecode(WTF::move(entry));
+#endif
     } else {
         sendResultForCacheEntry(WTF::move(entry));
         cleanup(LoadResult::Success);
     }
 }
+
+#if ENABLE(SHAREABLE_RESOURCE)
+bool NetworkResourceLoader::shouldRetrieveScriptBytecode(const NetworkCache::Entry& entry) const
+{
+    // Smaller scripts are compiled faster than the bytecode is read.
+    constexpr size_t minimumScriptSize = 8 * KB;
+    return m_parameters.options.destination == FetchOptions::Destination::Script
+        && entry.response().httpStatusCode() == httpStatus200OK
+        && entry.sourceStorageRecord().body.size() >= minimumScriptSize;
+}
+
+void NetworkResourceLoader::retrieveScriptBytecode(std::unique_ptr<NetworkCache::Entry> entry)
+{
+    // NetworkConnectionToWebProcess::scheduleResourceLoad() checked that the web process may load for this first party.
+    auto key = protectedCache()->makeScriptBytecodeKey(*entry, RegistrableDomain { originalRequest().firstPartyForCookies() });
+    if (!key) {
+        sendResultForCacheEntry(WTF::move(entry));
+        cleanup(LoadResult::Success);
+        return;
+    }
+
+    auto priority = static_cast<unsigned>(originalRequest().priority());
+    protectedCache()->retrieveScriptBytecode(*key, priority, [weakThis = WeakPtr { *this }, key = *key, entry = WTF::move(entry)](RefPtr<ShareableResource>&& bytecode) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return;
+
+        std::optional<ShareableResource::Handle> handle;
+        if (bytecode)
+            handle = bytecode->createHandle();
+        protectedThis->protectedConnectionToWebProcess()->allowStoringScriptBytecode(protectedThis->coreIdentifier(), key);
+        protectedThis->send(Messages::WebResourceLoader::DidReceiveScriptBytecode(WTF::move(handle)));
+        protectedThis->sendResultForCacheEntry(WTF::move(entry));
+        protectedThis->cleanup(LoadResult::Success);
+    });
+}
+#endif
 
 void NetworkResourceLoader::sendResultForCacheEntry(std::unique_ptr<NetworkCache::Entry> entry)
 {

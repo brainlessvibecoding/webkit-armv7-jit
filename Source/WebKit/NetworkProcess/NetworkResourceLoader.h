@@ -218,6 +218,10 @@ private:
     void retrieveCacheEntryInternal(std::unique_ptr<NetworkCache::Entry>&&, WebCore::ResourceRequest&&);
     void didRetrieveCacheEntry(std::unique_ptr<NetworkCache::Entry>);
     void sendResultForCacheEntry(std::unique_ptr<NetworkCache::Entry>);
+#if ENABLE(SHAREABLE_RESOURCE)
+    bool shouldRetrieveScriptBytecode(const NetworkCache::Entry&) const;
+    void retrieveScriptBytecode(std::unique_ptr<NetworkCache::Entry>);
+#endif
     void validateCacheEntry(std::unique_ptr<NetworkCache::Entry>);
     void dispatchWillSendRequestForCacheEntry(WebCore::ResourceRequest&&, std::unique_ptr<NetworkCache::Entry>&&);
 

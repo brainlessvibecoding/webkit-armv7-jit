@@ -147,6 +147,8 @@ private:
 
     void setResourceLoadSchedulingMode(WebCore::Page&, WebCore::LoadSchedulingMode) final;
     void prioritizeResourceLoads(const Vector<Ref<WebCore::SubresourceLoader>>&) final;
+    void storeScriptBytecode(WebCore::ResourceLoaderIdentifier, Ref<WebCore::SharedBuffer>&&) final;
+    MonotonicTime lastUserInputTime() const final;
 
     Vector<WebCore::ResourceLoaderIdentifier> ongoingLoads() const final
     {

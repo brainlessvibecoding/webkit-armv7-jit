@@ -25,8 +25,16 @@
 
 #pragma once
 
-#include "CachedResource.h"
 #include <JavaScriptCore/CodeBlockHash.h>
+#include <WebCore/CachedResource.h>
+#include <WebCore/ResourceLoaderIdentifier.h>
+#include <WebCore/Timer.h>
+#include <wtf/Markable.h>
+
+namespace JSC {
+class CachedBytecode;
+class SourceProvider;
+}
 
 namespace WebCore {
 
@@ -44,6 +52,11 @@ public:
     WEBCORE_EXPORT unsigned scriptHash(ShouldDecodeAsUTF8Only = ShouldDecodeAsUTF8Only::No);
     WEBCORE_EXPORT JSC::CodeBlockHash codeBlockHashConcurrently(int startOffset, int endOffset, JSC::CodeSpecializationKind, ShouldDecodeAsUTF8Only);
 
+    // Called when the script came from the disk cache, with the bytecode that an earlier load left there, if there is any.
+    WEBCORE_EXPORT void didReceiveBytecode(ResourceLoaderIdentifier, RefPtr<SharedBuffer>&&);
+    RefPtr<JSC::CachedBytecode> cachedBytecode(StringView source, unsigned hash);
+    void storeBytecodeSoon(const JSC::SourceProvider&);
+
     bool requiresPrivacyProtections() const { return m_requiresPrivacyProtections; }
 
 private:
@@ -59,6 +72,8 @@ private:
 
     void setBodyDataFrom(const CachedResource&) final;
 
+    void storeBytecode();
+
     String m_script;
     unsigned m_scriptHash { 0 };
     bool m_wasForceDecodedAsUTF8 { false };
@@ -70,6 +85,11 @@ private:
     mutable Lock m_lock;
 
     RefPtr<TextResourceDecoder> m_decoder;
+
+    RefPtr<SharedBuffer> m_bytecode;
+    Markable<ResourceLoaderIdentifier> m_identifierForStoringBytecode;
+    RefPtr<const JSC::SourceProvider> m_providerForStoringBytecode;
+    std::unique_ptr<Timer> m_storeBytecodeTimer;
 };
 
 } // namespace WebCore

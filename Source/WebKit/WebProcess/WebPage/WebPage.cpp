@@ -3619,6 +3619,7 @@ void WebPage::contextMenuForKeyEvent()
 
 void WebPage::mouseEvent(FrameIdentifier frameID, const WebMouseEvent& mouseEvent, std::optional<Vector<SandboxExtension::Handle>>&& sandboxExtensions)
 {
+    WebProcess::singleton().eventDispatcher().didReceiveUserInput();
     SetForScope userIsInteractingChange { m_userIsInteracting, true };
 
     m_internals->userActivity.impulse();
@@ -3821,6 +3822,7 @@ void WebPage::dispatchWheelEventWithoutScrolling(FrameIdentifier frameID, const 
 
 void WebPage::keyEvent(FrameIdentifier frameID, const WebKeyboardEvent& keyboardEvent)
 {
+    WebProcess::singleton().eventDispatcher().didReceiveUserInput();
     SetForScope userIsInteractingChange { m_userIsInteracting, true };
 
     m_internals->userActivity.impulse();
@@ -3998,6 +4000,8 @@ void WebPage::updatePotentialTapSecurityOrigin(const WebTouchEvent& touchEvent, 
 #elif ENABLE(TOUCH_EVENTS)
 void WebPage::touchEvent(const WebTouchEvent& touchEvent, CompletionHandler<void(std::optional<WebEventType>, bool)>&& completionHandler)
 {
+    WebProcess::singleton().eventDispatcher().didReceiveUserInput();
+
     RefPtr localMainFrame = this->localMainFrame();
     if (!localMainFrame)
         return;

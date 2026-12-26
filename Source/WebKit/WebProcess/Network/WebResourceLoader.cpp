@@ -40,6 +40,7 @@
 #include "WebPage.h"
 #include "WebProcess.h"
 #include "WebURLSchemeHandlerProxy.h"
+#include <WebCore/CachedScript.h>
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/DiagnosticLoggingClient.h>
 #include <WebCore/DiagnosticLoggingKeys.h>
@@ -386,6 +387,17 @@ void WebResourceLoader::didReceiveResource(ShareableResource::Handle&& handle)
 
     NetworkLoadMetrics emptyMetrics;
     coreLoader->didFinishLoading(emptyMetrics);
+}
+
+void WebResourceLoader::didReceiveScriptBytecode(std::optional<ShareableResource::Handle>&& handle)
+{
+    RefPtr coreLoader = m_coreLoader;
+    CachedResourceHandle resource = coreLoader->cachedResource();
+    auto* script = dynamicDowncast<CachedScript>(resource.get());
+    if (!script)
+        return;
+
+    script->didReceiveBytecode(*coreLoader->identifier(), handle ? WTF::move(*handle).tryWrapInSharedBuffer() : nullptr);
 }
 #endif
 

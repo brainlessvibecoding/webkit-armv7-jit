@@ -97,9 +97,12 @@ public:
         ptrdiff_t m_offset;
     };
 
-    Encoder(VM& vm, FileSystem::FileHandle& fileHandle)
+    enum class IncludeSource : bool { No, Yes };
+
+    Encoder(VM& vm, FileSystem::FileHandle& fileHandle, IncludeSource includeSource = IncludeSource::Yes)
         : m_vm(vm)
         , m_fileHandle(fileHandle)
+        , m_includeSource(includeSource)
         , m_baseOffset(0)
         , m_currentPage(nullptr)
     {
@@ -107,6 +110,7 @@ public:
     }
 
     VM& vm() { return m_vm; }
+    bool includesSource() const { return m_includeSource == IncludeSource::Yes; }
 
     Allocation malloc(unsigned size)
     {
@@ -277,6 +281,7 @@ private:
 
     VM& m_vm;
     FileSystem::FileHandle& m_fileHandle;
+    const IncludeSource m_includeSource;
     ptrdiff_t m_baseOffset;
     Page* m_currentPage;
     Vector<Page> m_pages;
@@ -1704,7 +1709,8 @@ class CachedUnlinkedSourceCodeShape : public CachedObject<Source> {
 public:
     void encode(Encoder& encoder, const UnlinkedSourceCode& sourceCode)
     {
-        m_provider.encode(encoder, sourceCode.m_provider);
+        if (encoder.includesSource())
+            m_provider.encode(encoder, sourceCode.m_provider);
         m_startOffset = sourceCode.startOffset();
         m_endOffset = sourceCode.endOffset();
     }
@@ -1712,6 +1718,8 @@ public:
     void decode(Decoder& decoder, UnlinkedSourceCode& sourceCode) const
     {
         sourceCode.m_provider = m_provider.decode(decoder);
+        if (!sourceCode.m_provider)
+            sourceCode.m_provider = decoder.provider();
         sourceCode.m_startOffset = m_startOffset;
         sourceCode.m_endOffset = m_endOffset;
     }
@@ -2326,6 +2334,10 @@ ALWAYS_INLINE void CachedFunctionExecutable::encode(Encoder& encoder, const Unli
     m_name.encode(encoder, executable.name());
     m_ecmaName.encode(encoder, executable.ecmaName());
 
+    // The code blocks share their place with the decoder until the function is first called.
+    if (executable.m_isCached)
+        return;
+
     m_unlinkedCodeBlockForCall.encode(encoder, executable.m_unlinkedCodeBlockForCall);
     m_unlinkedCodeBlockForConstruct.encode(encoder, executable.m_unlinkedCodeBlockForConstruct);
 
@@ -2600,11 +2612,10 @@ void encodeCodeBlock(Encoder& encoder, const SourceCodeKey& key, const UnlinkedC
     entry->encode(encoder, { key, jsCast<const UnlinkedCodeBlockType*>(codeBlock) });
 }
 
-RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error)
+static RefPtr<CachedBytecode> encodeCodeBlock(Encoder& encoder, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, BytecodeCacheError& error)
 {
     const ClassInfo* classInfo = codeBlock->classInfo();
 
-    Encoder encoder(vm, fileHandle);
     if (classInfo == UnlinkedProgramCodeBlock::info())
         encodeCodeBlock<UnlinkedProgramCodeBlock>(encoder, key, codeBlock);
     else if (classInfo == UnlinkedModuleProgramCodeBlock::info())
@@ -2613,6 +2624,20 @@ RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const U
         ASSERT(classInfo == UnlinkedEvalCodeBlock::info());
 
     return encoder.release(error);
+}
+
+RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error)
+{
+    Encoder encoder(vm, fileHandle);
+    return encodeCodeBlock(encoder, key, codeBlock, error);
+}
+
+RefPtr<CachedBytecode> encodeCodeBlockWithoutSource(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock)
+{
+    BytecodeCacheError error;
+    FileSystem::FileHandle invalidFileHandle;
+    Encoder encoder(vm, invalidFileHandle, Encoder::IncludeSource::No);
+    return encodeCodeBlock(encoder, key, codeBlock, error);
 }
 
 RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock)

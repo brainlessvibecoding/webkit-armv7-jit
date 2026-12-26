@@ -61,6 +61,7 @@
 #include "RTCDataChannelRemoteManagerProxy.h"
 #include "RemoteWorkerType.h"
 #include "ServiceWorkerFetchTaskMessages.h"
+#include "SharedBufferReference.h"
 #include "WebErrors.h"
 #include "WebProcessMessages.h"
 #include "WebProcessPoolMessages.h"
@@ -1819,6 +1820,30 @@ void NetworkConnectionToWebProcess::setResourceLoadSchedulingMode(WebCore::PageI
         return;
 
     session->protectedNetworkLoadScheduler()->setResourceLoadSchedulingMode(pageIdentifier, mode);
+}
+
+void NetworkConnectionToWebProcess::allowStoringScriptBytecode(ResourceLoaderIdentifier identifier, const NetworkCache::ScriptBytecodeKey& key)
+{
+    constexpr size_t maximumScriptCount = 1000;
+    if (m_scriptsForStoringBytecode.size() < maximumScriptCount)
+        m_scriptsForStoringBytecode.set(identifier, key);
+}
+
+void NetworkConnectionToWebProcess::storeScriptBytecode(ResourceLoaderIdentifier identifier, IPC::SharedBufferReference&& bytecode)
+{
+    constexpr size_t maximumBytecodeSize = 32 * MB;
+    auto it = m_scriptsForStoringBytecode.find(identifier);
+    if (it == m_scriptsForStoringBytecode.end())
+        return;
+    auto key = WTF::move(it->value);
+    m_scriptsForStoringBytecode.remove(it);
+
+    RefPtr buffer = bytecode.unsafeBuffer();
+    if (!buffer || buffer->size() > maximumBytecodeSize)
+        return;
+    CheckedPtr session = networkSession();
+    if (RefPtr cache = session ? session->cache() : nullptr)
+        cache->storeScriptBytecode(key, buffer->span());
 }
 
 void NetworkConnectionToWebProcess::prioritizeResourceLoads(const Vector<WebCore::ResourceLoaderIdentifier>& loadIdentifiers)

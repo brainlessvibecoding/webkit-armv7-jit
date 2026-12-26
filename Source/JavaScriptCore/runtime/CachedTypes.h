@@ -112,6 +112,8 @@ private:
 };
 
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);
+// The result decodes only for a key with the same source, which the caller has to make sure of.
+RefPtr<CachedBytecode> encodeCodeBlockWithoutSource(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*);
 JS_EXPORT_PRIVATE RefPtr<CachedBytecode> encodeCodeBlock(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, FileSystem::FileHandle&, BytecodeCacheError&);
 
 UnlinkedCodeBlock* decodeCodeBlockImpl(VM&, const SourceCodeKey&, Ref<CachedBytecode>);

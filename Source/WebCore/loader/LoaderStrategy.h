@@ -34,6 +34,7 @@
 #include <WebCore/StoredCredentialsPolicy.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
+#include <wtf/MonotonicTime.h>
 
 namespace WebCore {
 
@@ -53,6 +54,7 @@ class ResourceRequest;
 class ResourceResponse;
 class SecurityOrigin;
 class FragmentedSharedBuffer;
+class SharedBuffer;
 class SubresourceLoader;
 
 struct FetchOptions;
@@ -96,6 +98,10 @@ public:
     virtual ResourceResponse responseFromResourceLoadIdentifier(ResourceLoaderIdentifier);
     virtual Vector<NetworkTransactionInformation> intermediateLoadInformationFromResourceLoadIdentifier(ResourceLoaderIdentifier);
     virtual NetworkLoadMetrics networkMetricsFromResourceLoadIdentifier(ResourceLoaderIdentifier);
+
+    // Keeps the bytecode of a script that came from the disk cache with that load, beside the script.
+    virtual void storeScriptBytecode(ResourceLoaderIdentifier, Ref<SharedBuffer>&&) { }
+    virtual MonotonicTime lastUserInputTime() const { return { }; }
 
     virtual void isResourceLoadFinished(CachedResource&, CompletionHandler<void(bool)>&& callback) = 0;
 

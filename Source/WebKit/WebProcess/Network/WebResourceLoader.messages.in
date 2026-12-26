@@ -42,6 +42,9 @@ messages -> WebResourceLoader {
 #if ENABLE(SHAREABLE_RESOURCE)
     // DidReceiveResource is for when we have the entire resource data available at once, such as when the resource is cached in memory
     DidReceiveResource(WebCore::ShareableResourceHandle resource)
+
+    // Before the data of a script from the disk cache, whose bytecode can be stored there. It has none yet without a handle.
+    DidReceiveScriptBytecode(std::optional<WebCore::ShareableResourceHandle> bytecode)
 #endif
 
 #if ENABLE(CONTENT_FILTERING)

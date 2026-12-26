@@ -133,6 +133,7 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
 #endif
     SetResourceLoadSchedulingMode(WebCore::PageIdentifier webPageID, enum:uint8_t WebCore::LoadSchedulingMode mode)
     PrioritizeResourceLoads(Vector<WebCore::ResourceLoaderIdentifier> loadIdentifiers)
+    StoreScriptBytecode(WebCore::ResourceLoaderIdentifier loadIdentifier, IPC::SharedBufferReference bytecode)
 
 #if ENABLE(CONTENT_FILTERING)
     [EnabledBy=AllowTestOnlyMockContentFilterIPC] InstallMockContentFilter(WebCore::MockContentFilterSettings settings)

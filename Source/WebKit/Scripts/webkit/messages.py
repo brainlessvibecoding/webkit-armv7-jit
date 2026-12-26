@@ -195,6 +195,7 @@ def types_that_must_be_moved():
         'Win32Handle',
         'std::optional<MachSendRight>',
         'std::optional<WebCore::ShareableBitmapHandle>',
+        'std::optional<WebCore::ShareableResourceHandle>',
         'std::optional<WebKit::ShareableResource::Handle>',
         'std::optional<WebCore::SharedMemory::Handle>',
         'std::optional<WebKit::SharedVideoFrame::Buffer>',

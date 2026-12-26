@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WebLoaderStrategy.h"
 
+#include "EventDispatcher.h"
 #include "HangDetectionDisabler.h"
 #include "Logging.h"
 #include "NetworkConnectionToWebProcessMessages.h"
@@ -33,6 +34,7 @@
 #include "NetworkResourceLoadParameters.h"
 #include "PreconnectRequest.h"
 #include "RemoteWorkerFrameLoaderClient.h"
+#include "SharedBufferReference.h"
 #include "WebCompiledContentRuleList.h"
 #include "WebErrors.h"
 #include "WebFrame.h"
@@ -1143,6 +1145,17 @@ void WebLoaderStrategy::prioritizeResourceLoads(const Vector<Ref<WebCore::Subres
 
     auto& connection = WebProcess::singleton().ensureNetworkProcessConnection().connection();
     connection.send(Messages::NetworkConnectionToWebProcess::PrioritizeResourceLoads(identifiers), 0);
+}
+
+void WebLoaderStrategy::storeScriptBytecode(ResourceLoaderIdentifier identifier, Ref<SharedBuffer>&& bytecode)
+{
+    auto& connection = WebProcess::singleton().ensureNetworkProcessConnection().connection();
+    connection.send(Messages::NetworkConnectionToWebProcess::StoreScriptBytecode(identifier, IPC::SharedBufferReference(WTF::move(bytecode))), 0);
+}
+
+MonotonicTime WebLoaderStrategy::lastUserInputTime() const
+{
+    return WebProcess::singleton().eventDispatcher().lastUserInputTime();
 }
 
 ResourceError WebLoaderStrategy::cancelledError(const ResourceRequest& request) const

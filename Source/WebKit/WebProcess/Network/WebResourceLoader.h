@@ -103,6 +103,7 @@ private:
     
 #if ENABLE(SHAREABLE_RESOURCE)
     void didReceiveResource(WebCore::ShareableResource::Handle&&);
+    void didReceiveScriptBytecode(std::optional<WebCore::ShareableResourceHandle>&&);
 #endif
 
 #if ENABLE(CONTENT_FILTERING)

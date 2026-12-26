@@ -129,6 +129,12 @@ private:
     HashType m_partitionHash;
 };
 
+// Which record has the bytecode of a script, and the hash of the script's body that it has to be of.
+struct ScriptBytecodeKey {
+    Key key;
+    SHA1::Digest scriptHash;
+};
+
 }
 
 namespace WTF {

@@ -35,10 +35,12 @@
 #include <WebCore/RectEdges.h>
 #include <WebCore/ScrollingCoordinatorTypes.h>
 #include <WebCore/WheelEventDeltaFilter.h>
+#include <atomic>
 #include <memory>
 #include <wtf/CheckedRef.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/RefPtr.h>
 #include <wtf/ThreadingPrimitives.h>
@@ -112,6 +114,10 @@ public:
     void takeQueuedTouchEventsForPage(const WebPage&, UniqueRef<TouchEventQueue>&);
 #endif
 
+    // Any thread. Scrolling counts too: it is no user gesture for WebCore, and the main thread may never see it.
+    void didReceiveUserInput() { m_lastUserInputTime = MonotonicTime::now(); }
+    MonotonicTime lastUserInputTime() const { return m_lastUserInputTime; }
+
     void initializeConnection(IPC::Connection&);
 
     void notifyScrollingTreesDisplayDidRefresh(WebCore::PlatformDisplayID);
@@ -176,6 +182,7 @@ private:
     HashMap<WebCore::PageIdentifier, Ref<WebCore::ThreadedScrollingTree>> m_scrollingTrees WTF_GUARDED_BY_LOCK(m_scrollingTreesLock);
 #endif
     std::unique_ptr<WebCore::WheelEventDeltaFilter> m_recentWheelEventDeltaFilter;
+    std::atomic<MonotonicTime> m_lastUserInputTime;
 #if ENABLE(IOS_TOUCH_EVENTS)
     Lock m_touchEventsLock;
     HashMap<WebCore::PageIdentifier, UniqueRef<TouchEventQueue>> m_touchEvents WTF_GUARDED_BY_LOCK(m_touchEventsLock);

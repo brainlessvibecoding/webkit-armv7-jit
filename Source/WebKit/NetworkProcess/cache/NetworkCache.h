@@ -49,6 +49,7 @@
 namespace WebCore {
 class FragmentedSharedBuffer;
 class LowPowerModeNotifier;
+class RegistrableDomain;
 class ResourceRequest;
 class ThermalMitigationNotifier;
 enum class AdvancedPrivacyProtections : uint16_t;
@@ -209,6 +210,11 @@ public:
     };
     void traverse(Function<void(const TraversalEntry*)>&&);
     void traverse(const String& partition, Function<void(const TraversalEntry*)>&&);
+    // Web processes make the bytecode and nothing can check it. So every site has its own of a script, whatever the partition of the script.
+    std::optional<ScriptBytecodeKey> makeScriptBytecodeKey(const Entry& script, const WebCore::RegistrableDomain& topSite) const;
+    void retrieveScriptBytecode(const ScriptBytecodeKey&, unsigned priority, CompletionHandler<void(RefPtr<WebCore::ShareableResource>&&)>&&);
+    void storeScriptBytecode(const ScriptBytecodeKey&, std::span<const uint8_t>);
+
     void remove(const Key&);
     void remove(const WebCore::ResourceRequest&);
     void remove(const Vector<Key>&, Function<void()>&&);

@@ -1057,6 +1057,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/Butterfly.h
     runtime/ButterflyInlines.h
     runtime/BytecodeCacheError.h
+    runtime/BytecodeEncoding.h
     runtime/CachePayload.h
     runtime/CacheableIdentifier.h
     runtime/CacheableIdentifierInlines.h
