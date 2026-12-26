@@ -128,6 +128,10 @@ AutomaticThread::~AutomaticThread()
     // It's possible that we're in a waiting state with the thread shut down. This is a goofy way to
     // die, but it could happen.
     m_condition->remove(locker, this);
+
+    // Stopped for good, and nobody joined it.
+    if (m_thread)
+        m_thread->detach();
 }
 
 bool AutomaticThread::tryStop(const AbstractLocker&)
@@ -154,9 +158,15 @@ bool AutomaticThread::notify(const AbstractLocker& locker)
 
 void AutomaticThread::join()
 {
-    Locker locker { *m_lock };
-    while (m_isRunning)
-        m_isRunningCondition.wait(*m_lock);
+    RefPtr<Thread> thread;
+    {
+        Locker locker { *m_lock };
+        while (m_isRunning)
+            m_isRunningCondition.wait(*m_lock);
+        thread = std::exchange(m_thread, nullptr);
+    }
+    if (thread)
+        thread->waitForCompletion();
 }
 
 void AutomaticThread::start(const AbstractLocker&)
@@ -167,7 +177,7 @@ void AutomaticThread::start(const AbstractLocker&)
     
     m_hasUnderlyingThread = true;
     
-    Thread::create(
+    m_thread = Thread::create(
         name(),
         [=, this] () {
             if (verbose)
@@ -194,6 +204,8 @@ void AutomaticThread::start(const AbstractLocker&)
             
             auto stopForTimeout = [&] (const AbstractLocker& locker) {
                 stopImpl(locker);
+                // Nobody waits for this one, and until it is detached or joined its stack stays.
+                std::exchange(m_thread, nullptr)->detach();
             };
             
             for (;;) {
@@ -232,7 +244,7 @@ void AutomaticThread::start(const AbstractLocker&)
                 }
                 RELEASE_ASSERT(result == WorkResult::Continue);
             }
-        }, m_threadType)->detach();
+        }, m_threadType);
 }
 
 void AutomaticThread::threadDidStart()

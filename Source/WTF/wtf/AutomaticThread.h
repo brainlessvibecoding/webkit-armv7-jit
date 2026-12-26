@@ -128,6 +128,7 @@ public:
 
     bool notify(const AbstractLocker&);
 
+    // Waits until the thread stopped for good and has ended, the destructors of its thread-local variables included.
     void join();
 
     virtual ASCIILiteral name() const { return "WTF::AutomaticThread"_s; }
@@ -194,6 +195,7 @@ private:
     bool m_isRunning { true };
     bool m_isWaiting { false };
     bool m_hasUnderlyingThread { false };
+    RefPtr<Thread> m_thread;
     Condition m_waitCondition;
     Condition m_isRunningCondition;
 };
